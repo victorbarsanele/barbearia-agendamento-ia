@@ -84,15 +84,20 @@ Use defaults abaixo como comportamento do código quando variável estiver ausen
 
 ## Mídia e áudio
 
-| Variável                      | Obrigatória | Padrão     | Faixa/regra                                                     | Descrição                                           |
-| ----------------------------- | ----------- | ---------- | --------------------------------------------------------------- | --------------------------------------------------- |
-| `MEDIA_NOTICE_COOLDOWN_MS`    | Não         | `600000`   | Número finito `>= 0`; inválido usa fallback                     | Intervalo mínimo entre avisos de mídia não textual. |
-| `AUDIO_TRANSCRIPTION_ENABLED` | Não         | Desativada | Só valor exato `true` ativa                                     | Habilita transcrição de áudio recebido.             |
-| `AUDIO_MAX_BYTES`             | Não         | `600000`   | Número finito `> 0`; inválido usa fallback, sem máximo definido | Limite de bytes do áudio baixado.                   |
-| `AUDIO_DOWNLOAD_TIMEOUT_MS`   | Não         | `10000`    | Número finito `> 0`; inválido usa fallback                      | Timeout para download de áudio, em milissegundos.   |
-| `AUDIO_TRANSCRIBE_TIMEOUT_MS` | Não         | `30000`    | Número finito `> 0`; inválido usa fallback                      | Timeout de transcrição, em milissegundos.           |
-| `AUDIO_MAX_CONCURRENCY`       | Não         | `3`        | Número finito `> 0`; inválido usa fallback                      | Máximo de transcrições simultâneas.                 |
-| `AUDIO_MAX_QUEUE`             | Não         | `10`       | Número finito `> 0`; inválido usa fallback                      | Máximo de áudios aguardando processamento.          |
+| Variável                           | Obrigatória | Padrão     | Faixa/regra                                                     | Descrição                                                              |
+| ---------------------------------- | ----------- | ---------- | --------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `MEDIA_NOTICE_COOLDOWN_MS`         | Não         | `600000`   | Número finito `>= 0`; inválido usa fallback                     | Intervalo mínimo entre avisos de mídia não textual.                    |
+| `WHATSAPP_RATE_LIMIT_WINDOW_MS`    | Não         | `60000`    | Inteiro seguro `> 0`; inválido usa fallback                     | Janela do limite de mensagens de texto, em milissegundos.              |
+| `WHATSAPP_RATE_LIMIT_MAX_MESSAGES` | Não         | `8`        | Inteiro seguro `> 0`; inválido usa fallback                     | Máximo de mensagens de texto permitido por janela.                     |
+| `WHATSAPP_RATE_LIMIT_SOFTBLOCK_MS` | Não         | `300000`   | Inteiro seguro `> 0`; inválido usa fallback                     | Duração do silêncio após exceder o limite da janela.                   |
+| `WHATSAPP_DAILY_MAX_MESSAGES`      | Não         | `80`       | Inteiro seguro `> 0`; inválido usa fallback                     | Teto diário de mensagens por telefone, por dia em `America/Sao_Paulo`. |
+| `WHATSAPP_RATE_LIMIT_NOTICE_TEXT`  | Não         | Texto fixo | Texto trimado; vazio usa o padrão                               | Aviso único enviado ao iniciar o softblock.                            |
+| `AUDIO_TRANSCRIPTION_ENABLED`      | Não         | Desativada | Só valor exato `true` ativa                                     | Habilita transcrição de áudio recebido.                                |
+| `AUDIO_MAX_BYTES`                  | Não         | `600000`   | Número finito `> 0`; inválido usa fallback, sem máximo definido | Limite de bytes do áudio baixado.                                      |
+| `AUDIO_DOWNLOAD_TIMEOUT_MS`        | Não         | `10000`    | Número finito `> 0`; inválido usa fallback                      | Timeout para download de áudio, em milissegundos.                      |
+| `AUDIO_TRANSCRIBE_TIMEOUT_MS`      | Não         | `30000`    | Número finito `> 0`; inválido usa fallback                      | Timeout de transcrição, em milissegundos.                              |
+| `AUDIO_MAX_CONCURRENCY`            | Não         | `3`        | Número finito `> 0`; inválido usa fallback                      | Máximo de transcrições simultâneas.                                    |
+| `AUDIO_MAX_QUEUE`                  | Não         | `10`       | Número finito `> 0`; inválido usa fallback                      | Máximo de áudios aguardando processamento.                             |
 
 Os valores numéricos de `AUDIO_*` não têm limite superior e o código não exige inteiros.
 

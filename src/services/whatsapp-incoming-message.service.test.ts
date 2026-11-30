@@ -12,6 +12,10 @@ import {
     InMemoryEscalationStateRepository,
     setEscalationStateRepository,
 } from '../repositories/escalation-state.repository';
+import {
+    InMemoryPendingAgendamentoRepository,
+    setPendingAgendamentoRepository,
+} from '../repositories/pending-agendamento.repository';
 import { downloadYCloudMedia } from '../whatsapp/ycloud-media-download';
 
 const limiterAcquire = vi.hoisted(() => vi.fn());
@@ -48,6 +52,7 @@ vi.mock('../whatsapp/audio-limiter', () => ({
 }));
 
 const phone = '5511999999999';
+let pendingRepository: InMemoryPendingAgendamentoRepository;
 
 function criarMensagem(text: string): IncomingWhatsAppMessage {
     return {
@@ -96,6 +101,8 @@ beforeEach(() => {
     });
     limiterAcquire.mockResolvedValue(() => {});
     setEscalationStateRepository(new InMemoryEscalationStateRepository());
+    pendingRepository = new InMemoryPendingAgendamentoRepository();
+    setPendingAgendamentoRepository(pendingRepository);
 });
 
 afterEach(() => {
@@ -103,6 +110,128 @@ afterEach(() => {
 });
 
 describe('processarMensagemRecebida', () => {
+    it('ignores punctuation and invisible-only text without a pending draft', async () => {
+        const infoLog = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await processarMensagemRecebida(criarMensagem(' \u200B??\u2060 '));
+
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(infoLog).toHaveBeenCalledWith(
+            '[WEBHOOK] mensagem_sem_conteudo_ignorada',
+            expect.objectContaining({
+                evento: 'mensagem_sem_conteudo_ignorada',
+                motivo: 'sem_letras_ou_numeros',
+            }),
+        );
+        infoLog.mockRestore();
+    });
+
+    it('preserves letters with composed accents, numbers, and keycap digits', async () => {
+        await processarMensagemRecebida(criarMensagem('A\u0301gua'));
+        await processarMensagemRecebida({
+            ...criarMensagem('42'),
+            messageId: 'message-number',
+        });
+        await processarMensagemRecebida({
+            ...criarMensagem('1️⃣'),
+            messageId: 'message-keycap',
+        });
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledTimes(3);
+    });
+
+    it('allows recognized confirmation emoji and ignores other emoji-only text', async () => {
+        await processarMensagemRecebida(criarMensagem('🎉'));
+        await processarMensagemRecebida({
+            ...criarMensagem('👍'),
+            messageId: 'message-confirm-emoji',
+        });
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledTimes(1);
+        expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
+            phone,
+            '👍',
+            'message-confirm-emoji',
+            expect.objectContaining({ origem: 'texto' }),
+        );
+    });
+
+    it('keeps the existing punctuation-only summary resend path for a pending draft', async () => {
+        await pendingRepository.salvar({
+            telefoneSessao: phone,
+            nomeCliente: 'Cliente',
+            telefoneCliente: phone,
+            servicoId: 'service-1',
+            dataHoraInicio: new Date(Date.now() + 60 * 60 * 1000),
+            mensagemCriacaoId: 'draft-message',
+            expiraEm: new Date(Date.now() + 30 * 60 * 1000),
+        });
+
+        await processarMensagemRecebida(criarMensagem('??'));
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
+            phone,
+            '??',
+            'message-1',
+            expect.objectContaining({ origem: 'texto' }),
+        );
+    });
+
+    it('does not count BARBER_PHONE messages toward the softblock', async () => {
+        vi.stubEnv('WHATSAPP_RATE_LIMIT_MAX_MESSAGES', '1');
+        vi.stubEnv('BARBER_PHONE', '+55 11 99999-9999');
+
+        await processarMensagemRecebida(criarMensagem('oi'));
+        await processarMensagemRecebida({
+            ...criarMensagem('mais uma'),
+            messageId: 'message-2',
+        });
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledTimes(2);
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it('sends one fixed softblock notice and then stays silent', async () => {
+        vi.stubEnv('WHATSAPP_RATE_LIMIT_MAX_MESSAGES', '1');
+
+        await processarMensagemRecebida(criarMensagem('oi'));
+        await processarMensagemRecebida({
+            ...criarMensagem('segunda'),
+            messageId: 'message-2',
+        });
+        await processarMensagemRecebida({
+            ...criarMensagem('terceira'),
+            messageId: 'message-3',
+        });
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledTimes(1);
+        expect(sendWhatsAppText).toHaveBeenCalledTimes(1);
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            'Recebi muitas mensagens em pouco tempo. Aguarde alguns minutos e envie novamente.',
+        );
+    });
+
+    it('releases the softblock notice claim when sending fails', async () => {
+        vi.stubEnv('WHATSAPP_RATE_LIMIT_MAX_MESSAGES', '1');
+        vi.mocked(sendWhatsAppText)
+            .mockRejectedValueOnce(new Error('provider unavailable'))
+            .mockResolvedValueOnce();
+
+        await processarMensagemRecebida(criarMensagem('oi'));
+        await processarMensagemRecebida({
+            ...criarMensagem('segunda'),
+            messageId: 'message-2',
+        });
+        await processarMensagemRecebida({
+            ...criarMensagem('terceira'),
+            messageId: 'message-3',
+        });
+
+        expect(sendWhatsAppText).toHaveBeenCalledTimes(2);
+    });
+
     it('propaga origem texto e correlationId aleatório ao Gemini', async () => {
         await processarMensagemRecebida(criarMensagem('oi'));
 

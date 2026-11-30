@@ -1,0 +1,7 @@
+ALTER TABLE "escalonamentos_whatsapp"
+ADD COLUMN "janelaInicioEm" TIMESTAMPTZ(3),
+ADD COLUMN "janelaContador" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN "bloqueadoAte" TIMESTAMPTZ(3),
+ADD COLUMN "avisoLimiteEnviadoEm" TIMESTAMPTZ(3),
+ADD COLUMN "diaLocal" TEXT,
+ADD COLUMN "contadorDiario" INTEGER NOT NULL DEFAULT 0;

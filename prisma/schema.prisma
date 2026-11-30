@@ -315,6 +315,12 @@ model EscalonamentoWhatsApp {
   escaladoEm              DateTime?            @db.Timestamptz(3)
   avisoEsperaEnviadoEm    DateTime?            @db.Timestamptz(3)
   avisoMidiaEnviadoEm     DateTime?            @db.Timestamptz(3)
+  janelaInicioEm          DateTime?            @db.Timestamptz(3)
+  janelaContador          Int                  @default(0)
+  bloqueadoAte            DateTime?            @db.Timestamptz(3)
+  avisoLimiteEnviadoEm    DateTime?            @db.Timestamptz(3)
+  diaLocal                String?
+  contadorDiario          Int                  @default(0)
   humanoUltimaMensagemEm  DateTime?            @db.Timestamptz(3)
   expiraEm                DateTime?            @db.Timestamptz(3)
   atualizadoEm            DateTime             @updatedAt @db.Timestamptz(3)

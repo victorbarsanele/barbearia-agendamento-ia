@@ -1,6 +1,8 @@
 import { EstadoEscalonamento } from '@prisma/client';
+import { formatInTimeZone } from 'date-fns-tz';
 import { describe, expect, it } from 'vitest';
 import { InMemoryEscalationStateRepository } from './escalation-state.repository';
+import { TIME_ZONE } from '../services/horario-funcionamento';
 
 const PHONE = '5511999999999';
 const NOW = new Date('2026-10-12T21:00:00.000Z');
@@ -19,6 +21,142 @@ async function escalate(
 }
 
 describe('InMemoryEscalationStateRepository', () => {
+    it('counts in a fixed window, blocks once, and permits again after expiry', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        const input = {
+            agora: NOW,
+            diaLocal: formatInTimeZone(NOW, TIME_ZONE, 'yyyy-MM-dd'),
+            windowMs: 1000,
+            maxMessages: 1,
+            softblockMs: 3000,
+            dailyMaxMessages: 80,
+        };
+
+        expect(
+            (await repository.contabilizarMensagemBot(PHONE, input)).resultado,
+        ).toBe('PERMITIDO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(PHONE, {
+                    ...input,
+                    agora: new Date(NOW.getTime() + 1),
+                })
+            ).resultado,
+        ).toBe('BLOQUEADO_PRIMEIRO_AVISO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(PHONE, {
+                    ...input,
+                    agora: new Date(NOW.getTime() + 2),
+                })
+            ).resultado,
+        ).toBe('BLOQUEADO_SILENCIO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(PHONE, {
+                    ...input,
+                    agora: new Date(NOW.getTime() + 3002),
+                })
+            ).resultado,
+        ).toBe('PERMITIDO');
+    });
+
+    it('releases the notice claim after send failure and claims only one retry', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        const input = {
+            agora: NOW,
+            diaLocal: formatInTimeZone(NOW, TIME_ZONE, 'yyyy-MM-dd'),
+            windowMs: 60_000,
+            maxMessages: 1,
+            softblockMs: 300_000,
+            dailyMaxMessages: 80,
+        };
+        await repository.contabilizarMensagemBot(PHONE, input);
+        const firstClaim = await repository.contabilizarMensagemBot(PHONE, {
+            ...input,
+            agora: new Date(NOW.getTime() + 1),
+        });
+
+        expect(firstClaim.resultado).toBe('BLOQUEADO_PRIMEIRO_AVISO');
+        await repository.liberarAvisoLimite(PHONE, new Date(NOW.getTime() + 1));
+
+        expect(
+            (
+                await repository.contabilizarMensagemBot(PHONE, {
+                    ...input,
+                    agora: new Date(NOW.getTime() + 2),
+                })
+            ).resultado,
+        ).toBe('BLOQUEADO_PRIMEIRO_AVISO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(PHONE, {
+                    ...input,
+                    agora: new Date(NOW.getTime() + 3),
+                })
+            ).resultado,
+        ).toBe('BLOQUEADO_SILENCIO');
+    });
+
+    it('does not count messages outside BOT', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        await escalate(repository);
+
+        const decision = await repository.contabilizarMensagemBot(PHONE, {
+            agora: NOW,
+            diaLocal: formatInTimeZone(NOW, TIME_ZONE, 'yyyy-MM-dd'),
+            windowMs: 60_000,
+            maxMessages: 1,
+            softblockMs: 300_000,
+            dailyMaxMessages: 80,
+        });
+
+        expect(decision.resultado).toBe('NAO_APLICAVEL');
+        expect((await repository.obter(PHONE, NOW))?.janelaContador).toBe(0);
+    });
+
+    it('resets the daily ceiling at the America/Sao_Paulo date boundary', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        const beforeMidnight = new Date('2026-11-29T02:59:00.000Z');
+        const afterMidnight = new Date('2026-11-29T03:01:00.000Z');
+        const input = {
+            agora: beforeMidnight,
+            diaLocal: formatInTimeZone(beforeMidnight, TIME_ZONE, 'yyyy-MM-dd'),
+            windowMs: 86_400_000,
+            maxMessages: 10,
+            softblockMs: 300_000,
+            dailyMaxMessages: 1,
+        };
+
+        expect(
+            (await repository.contabilizarMensagemBot(PHONE, input)).resultado,
+        ).toBe('PERMITIDO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(PHONE, {
+                    ...input,
+                    agora: afterMidnight,
+                    diaLocal: formatInTimeZone(
+                        afterMidnight,
+                        TIME_ZONE,
+                        'yyyy-MM-dd',
+                    ),
+                })
+            ).resultado,
+        ).toBe('PERMITIDO');
+        const overDailyLimit = await repository.contabilizarMensagemBot(PHONE, {
+            ...input,
+            agora: new Date('2026-11-29T03:02:00.000Z'),
+            diaLocal: '2026-11-29',
+        });
+
+        expect(overDailyLimit).toMatchObject({
+            resultado: 'TETO_DIARIO',
+            contadorDiario: 2,
+            diaLocal: '2026-11-29',
+        });
+    });
+
     it('reivindica aviso de mídia em BOT e respeita cooldown', async () => {
         const repository = new InMemoryEscalationStateRepository();
         const first = await repository.reivindicarAvisoMidia(
@@ -47,13 +185,8 @@ describe('InMemoryEscalationStateRepository', () => {
         await repository.liberarAvisoMidia(PHONE, claim.reivindicadoEm);
 
         expect(
-            (
-                await repository.reivindicarAvisoMidia(
-                    PHONE,
-                    NOW,
-                    10 * 60 * 1000,
-                )
-            ).reivindicado,
+            (await repository.reivindicarAvisoMidia(PHONE, NOW, 10 * 60 * 1000))
+                .reivindicado,
         ).toBe(true);
     });
 
@@ -75,10 +208,7 @@ describe('InMemoryEscalationStateRepository', () => {
             (await repository.obter(PHONE, NOW))?.avisoMidiaEnviadoEm,
         ).toEqual(firstClaim.reivindicadoEm);
 
-        await repository.obter(
-            PHONE,
-            new Date(NOW.getTime() + 1001),
-        );
+        await repository.obter(PHONE, new Date(NOW.getTime() + 1001));
         const afterExpiration = await repository.reivindicarAvisoMidia(
             PHONE,
             new Date(NOW.getTime() + 1001),
@@ -131,12 +261,28 @@ describe('InMemoryEscalationStateRepository', () => {
 
     it('usa TTL de duas horas para agendamento recorrente', async () => {
         const repository = new InMemoryEscalationStateRepository();
-        await escalate(repository, 'agendamento_recorrente', 2 * 60 * 60 * 1000);
+        await escalate(
+            repository,
+            'agendamento_recorrente',
+            2 * 60 * 60 * 1000,
+        );
 
-        expect((await repository.obter(PHONE, new Date(NOW.getTime() + 2 * 60 * 60 * 1000 - 1)))?.estado)
-            .toBe(EstadoEscalonamento.ESCALADO);
-        expect((await repository.obter(PHONE, new Date(NOW.getTime() + 2 * 60 * 60 * 1000 + 1)))?.estado)
-            .toBe(EstadoEscalonamento.BOT);
+        expect(
+            (
+                await repository.obter(
+                    PHONE,
+                    new Date(NOW.getTime() + 2 * 60 * 60 * 1000 - 1),
+                )
+            )?.estado,
+        ).toBe(EstadoEscalonamento.ESCALADO);
+        expect(
+            (
+                await repository.obter(
+                    PHONE,
+                    new Date(NOW.getTime() + 2 * 60 * 60 * 1000 + 1),
+                )
+            )?.estado,
+        ).toBe(EstadoEscalonamento.BOT);
     });
 
     it('reverte claim quando envio falha', async () => {
@@ -145,9 +291,9 @@ describe('InMemoryEscalationStateRepository', () => {
         const claim = await repository.reivindicarAviso(PHONE, NOW);
         await repository.liberarAviso(PHONE, claim.reivindicadoEm);
 
-        expect((await repository.reivindicarAviso(PHONE, NOW)).reivindicado).toBe(
-            true,
-        );
+        expect(
+            (await repository.reivindicarAviso(PHONE, NOW)).reivindicado,
+        ).toBe(true);
     });
 
     it('cria takeover em BOT e renova TTL sem perder dados de escalada', async () => {
@@ -254,8 +400,8 @@ describe('InMemoryEscalationStateRepository', () => {
 
         expect(first.duplicado).toBe(false);
         expect(duplicate.duplicado).toBe(true);
-        expect(
-            (await repository.obter(PHONE, NOW))?.expiraEm,
-        ).toEqual(first.estado?.expiraEm);
+        expect((await repository.obter(PHONE, NOW))?.expiraEm).toEqual(
+            first.estado?.expiraEm,
+        );
     });
 });

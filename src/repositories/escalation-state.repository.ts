@@ -8,16 +8,19 @@ export interface EscalationState {
     escaladoEm: Date | null;
     avisoEsperaEnviadoEm: Date | null;
     avisoMidiaEnviadoEm: Date | null;
+    janelaInicioEm: Date | null;
+    janelaContador: number;
+    bloqueadoAte: Date | null;
+    avisoLimiteEnviadoEm: Date | null;
+    diaLocal: string | null;
+    contadorDiario: number;
     humanoUltimaMensagemEm: Date | null;
     expiraEm: Date | null;
     atualizadoEm: Date;
 }
 
 export interface EscalationStateRepository {
-    obter(
-        telefone: string,
-        agora: Date,
-    ): Promise<EscalationState | null>;
+    obter(telefone: string, agora: Date): Promise<EscalationState | null>;
     escalar(
         telefone: string,
         motivo: string,
@@ -28,19 +31,18 @@ export interface EscalationStateRepository {
         telefone: string,
         agora: Date,
     ): Promise<{ reivindicado: boolean; reivindicadoEm: Date }>;
-    liberarAviso(
-        telefone: string,
-        reivindicadoEm: Date,
-    ): Promise<void>;
+    liberarAviso(telefone: string, reivindicadoEm: Date): Promise<void>;
     reivindicarAvisoMidia(
         telefone: string,
         agora: Date,
         cooldownMs: number,
     ): Promise<{ reivindicado: boolean; reivindicadoEm: Date }>;
-    liberarAvisoMidia(
+    liberarAvisoMidia(telefone: string, reivindicadoEm: Date): Promise<void>;
+    contabilizarMensagemBot(
         telefone: string,
-        reivindicadoEm: Date,
-    ): Promise<void>;
+        input: IncomingMessageRateLimitInput,
+    ): Promise<IncomingMessageRateLimitDecision>;
+    liberarAvisoLimite(telefone: string, reivindicadoEm: Date): Promise<void>;
     registrarRespostaHumana(
         telefone: string,
         mensagemEm: Date,
@@ -57,6 +59,28 @@ export interface EscalationStateRepository {
     ): Promise<{ duplicado: boolean; estado: EscalationState | null }>;
 }
 
+export interface IncomingMessageRateLimitInput {
+    agora: Date;
+    diaLocal: string;
+    windowMs: number;
+    maxMessages: number;
+    softblockMs: number;
+    dailyMaxMessages: number;
+}
+
+export interface IncomingMessageRateLimitDecision {
+    resultado:
+        | 'PERMITIDO'
+        | 'BLOQUEADO_SILENCIO'
+        | 'BLOQUEADO_PRIMEIRO_AVISO'
+        | 'TETO_DIARIO'
+        | 'NAO_APLICAVEL';
+    janelaContador: number | null;
+    contadorDiario: number | null;
+    diaLocal: string | null;
+    bloqueadoAte: Date | null;
+}
+
 function toState(value: {
     telefone: string;
     estado: EstadoEscalonamento;
@@ -64,6 +88,12 @@ function toState(value: {
     escaladoEm: Date | null;
     avisoEsperaEnviadoEm: Date | null;
     avisoMidiaEnviadoEm: Date | null;
+    janelaInicioEm: Date | null;
+    janelaContador: number;
+    bloqueadoAte: Date | null;
+    avisoLimiteEnviadoEm: Date | null;
+    diaLocal: string | null;
+    contadorDiario: number;
     humanoUltimaMensagemEm: Date | null;
     expiraEm: Date | null;
     atualizadoEm: Date;
@@ -71,9 +101,7 @@ function toState(value: {
     return value;
 }
 
-export class PrismaEscalationStateRepository
-    implements EscalationStateRepository
-{
+export class PrismaEscalationStateRepository implements EscalationStateRepository {
     private readonly injectedClient?: PrismaClient;
     private clientPromise?: Promise<PrismaClient>;
 
@@ -268,10 +296,7 @@ export class PrismaEscalationStateRepository
         return { reivindicado: result.count === 1, reivindicadoEm: agora };
     }
 
-    async liberarAviso(
-        telefone: string,
-        reivindicadoEm: Date,
-    ): Promise<void> {
+    async liberarAviso(telefone: string, reivindicadoEm: Date): Promise<void> {
         const prisma = await this.getPrisma();
         await prisma.escalonamentoWhatsApp.updateMany({
             where: {
@@ -338,11 +363,148 @@ export class PrismaEscalationStateRepository
             data: { avisoMidiaEnviadoEm: null },
         });
     }
+
+    async contabilizarMensagemBot(
+        telefone: string,
+        input: IncomingMessageRateLimitInput,
+    ): Promise<IncomingMessageRateLimitDecision> {
+        const prisma = await this.getPrisma();
+        const janelaExpiradaAntesDe = new Date(
+            input.agora.getTime() - input.windowMs,
+        );
+        const novoBloqueioAte = new Date(
+            input.agora.getTime() + input.softblockMs,
+        );
+        const rows = await prisma.$queryRaw<
+            Array<{
+                janelaContador: number;
+                contadorDiario: number;
+                bloqueadoAte: Date | null;
+            }>
+        >(Prisma.sql`
+            INSERT INTO "escalonamentos_whatsapp" (
+                "telefone", "estado", "janelaInicioEm", "janelaContador",
+                "diaLocal", "contadorDiario", "atualizadoEm"
+            )
+            VALUES (
+                ${telefone}, 'BOT', ${input.agora}, 1,
+                ${input.diaLocal}, 1, ${input.agora}
+            )
+            ON CONFLICT ("telefone") DO UPDATE SET
+                "janelaInicioEm" = CASE
+                    WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
+                        THEN "escalonamentos_whatsapp"."janelaInicioEm"
+                    WHEN "escalonamentos_whatsapp"."janelaInicioEm" IS NULL
+                        OR "escalonamentos_whatsapp"."janelaInicioEm" <= ${janelaExpiradaAntesDe}
+                        THEN ${input.agora}
+                    ELSE "escalonamentos_whatsapp"."janelaInicioEm"
+                END,
+                "janelaContador" = CASE
+                    WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
+                        THEN "escalonamentos_whatsapp"."janelaContador"
+                    WHEN "escalonamentos_whatsapp"."janelaInicioEm" IS NULL
+                        OR "escalonamentos_whatsapp"."janelaInicioEm" <= ${janelaExpiradaAntesDe}
+                        THEN 1
+                    ELSE "escalonamentos_whatsapp"."janelaContador" + 1
+                END,
+                "diaLocal" = ${input.diaLocal},
+                "contadorDiario" = CASE
+                    WHEN "escalonamentos_whatsapp"."diaLocal" IS DISTINCT FROM ${input.diaLocal}
+                        THEN 1
+                    ELSE "escalonamentos_whatsapp"."contadorDiario" + 1
+                END,
+                "bloqueadoAte" = CASE
+                    WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
+                        THEN "escalonamentos_whatsapp"."bloqueadoAte"
+                    WHEN (
+                        CASE
+                            WHEN "escalonamentos_whatsapp"."janelaInicioEm" IS NULL
+                                OR "escalonamentos_whatsapp"."janelaInicioEm" <= ${janelaExpiradaAntesDe}
+                                THEN 1
+                            ELSE "escalonamentos_whatsapp"."janelaContador" + 1
+                        END
+                    ) > ${input.maxMessages}
+                        THEN ${novoBloqueioAte}
+                    ELSE NULL
+                END,
+                "avisoLimiteEnviadoEm" = CASE
+                    WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
+                        THEN "escalonamentos_whatsapp"."avisoLimiteEnviadoEm"
+                    ELSE NULL
+                END,
+                "atualizadoEm" = ${input.agora}
+            WHERE "escalonamentos_whatsapp"."estado" = 'BOT'
+            RETURNING "janelaContador", "contadorDiario", "bloqueadoAte"
+        `);
+
+        const row = rows[0];
+        if (!row) {
+            return {
+                resultado: 'NAO_APLICAVEL',
+                janelaContador: null,
+                contadorDiario: null,
+                diaLocal: null,
+                bloqueadoAte: null,
+            };
+        }
+        if (row.contadorDiario > input.dailyMaxMessages) {
+            return {
+                resultado: 'TETO_DIARIO',
+                janelaContador: row.janelaContador,
+                contadorDiario: row.contadorDiario,
+                diaLocal: input.diaLocal,
+                bloqueadoAte: row.bloqueadoAte,
+            };
+        }
+        if (!row.bloqueadoAte || row.bloqueadoAte <= input.agora) {
+            return {
+                resultado: 'PERMITIDO',
+                janelaContador: row.janelaContador,
+                contadorDiario: row.contadorDiario,
+                diaLocal: input.diaLocal,
+                bloqueadoAte: row.bloqueadoAte,
+            };
+        }
+
+        const noticeClaim = await prisma.escalonamentoWhatsApp.updateMany({
+            where: {
+                telefone,
+                estado: EstadoEscalonamento.BOT,
+                bloqueadoAte: { gt: input.agora },
+                contadorDiario: { lte: input.dailyMaxMessages },
+                avisoLimiteEnviadoEm: null,
+            },
+            data: { avisoLimiteEnviadoEm: input.agora },
+        });
+        return {
+            resultado:
+                noticeClaim.count === 1
+                    ? 'BLOQUEADO_PRIMEIRO_AVISO'
+                    : 'BLOQUEADO_SILENCIO',
+            janelaContador: row.janelaContador,
+            contadorDiario: row.contadorDiario,
+            diaLocal: input.diaLocal,
+            bloqueadoAte: row.bloqueadoAte,
+        };
+    }
+
+    async liberarAvisoLimite(
+        telefone: string,
+        reivindicadoEm: Date,
+    ): Promise<void> {
+        const prisma = await this.getPrisma();
+        await prisma.escalonamentoWhatsApp.updateMany({
+            where: {
+                telefone,
+                estado: EstadoEscalonamento.BOT,
+                avisoLimiteEnviadoEm: reivindicadoEm,
+            },
+            data: { avisoLimiteEnviadoEm: null },
+        });
+    }
 }
 
-export class InMemoryEscalationStateRepository
-    implements EscalationStateRepository
-{
+export class InMemoryEscalationStateRepository implements EscalationStateRepository {
     private readonly states = new Map<string, EscalationState>();
     private readonly processedMessages = new Set<string>();
     falharProximoTakeover = false;
@@ -391,6 +553,12 @@ export class InMemoryEscalationStateRepository
             escaladoEm: current?.escaladoEm ?? null,
             avisoEsperaEnviadoEm: current?.avisoEsperaEnviadoEm ?? null,
             avisoMidiaEnviadoEm: current?.avisoMidiaEnviadoEm ?? null,
+            janelaInicioEm: current?.janelaInicioEm ?? null,
+            janelaContador: current?.janelaContador ?? 0,
+            bloqueadoAte: current?.bloqueadoAte ?? null,
+            avisoLimiteEnviadoEm: current?.avisoLimiteEnviadoEm ?? null,
+            diaLocal: current?.diaLocal ?? null,
+            contadorDiario: current?.contadorDiario ?? 0,
             humanoUltimaMensagemEm: mensagemEm,
             expiraEm: new Date(agora.getTime() + ttlMs),
             atualizadoEm: agora,
@@ -449,6 +617,12 @@ export class InMemoryEscalationStateRepository
             escaladoEm,
             avisoEsperaEnviadoEm: null,
             avisoMidiaEnviadoEm: current?.avisoMidiaEnviadoEm ?? null,
+            janelaInicioEm: current?.janelaInicioEm ?? null,
+            janelaContador: current?.janelaContador ?? 0,
+            bloqueadoAte: current?.bloqueadoAte ?? null,
+            avisoLimiteEnviadoEm: current?.avisoLimiteEnviadoEm ?? null,
+            diaLocal: current?.diaLocal ?? null,
+            contadorDiario: current?.contadorDiario ?? 0,
             humanoUltimaMensagemEm: null,
             expiraEm,
             atualizadoEm: escaladoEm,
@@ -474,10 +648,7 @@ export class InMemoryEscalationStateRepository
         return { reivindicado: true, reivindicadoEm: agora };
     }
 
-    async liberarAviso(
-        telefone: string,
-        reivindicadoEm: Date,
-    ): Promise<void> {
+    async liberarAviso(telefone: string, reivindicadoEm: Date): Promise<void> {
         const state = this.states.get(telefone);
         if (
             state?.estado === EstadoEscalonamento.ESCALADO &&
@@ -499,10 +670,7 @@ export class InMemoryEscalationStateRepository
         if (state && state.estado !== EstadoEscalonamento.BOT) {
             return { reivindicado: false, reivindicadoEm: agora };
         }
-        if (
-            last &&
-            agora.getTime() - last.getTime() < cooldownMs
-        ) {
+        if (last && agora.getTime() - last.getTime() < cooldownMs) {
             return { reivindicado: false, reivindicadoEm: agora };
         }
 
@@ -513,6 +681,12 @@ export class InMemoryEscalationStateRepository
             escaladoEm: null,
             avisoEsperaEnviadoEm: null,
             avisoMidiaEnviadoEm: null,
+            janelaInicioEm: null,
+            janelaContador: 0,
+            bloqueadoAte: null,
+            avisoLimiteEnviadoEm: null,
+            diaLocal: null,
+            contadorDiario: 0,
             humanoUltimaMensagemEm: null,
             expiraEm: null,
             atualizadoEm: agora,
@@ -529,10 +703,128 @@ export class InMemoryEscalationStateRepository
     ): Promise<void> {
         const state = this.states.get(telefone);
         if (
-            state?.avisoMidiaEnviadoEm?.getTime() ===
-            reivindicadoEm.getTime()
+            state?.avisoMidiaEnviadoEm?.getTime() === reivindicadoEm.getTime()
         ) {
             state.avisoMidiaEnviadoEm = null;
+            state.atualizadoEm = new Date();
+        }
+    }
+
+    async contabilizarMensagemBot(
+        telefone: string,
+        input: IncomingMessageRateLimitInput,
+    ): Promise<IncomingMessageRateLimitDecision> {
+        let state = this.states.get(telefone);
+        if (state && state.estado !== EstadoEscalonamento.BOT) {
+            return {
+                resultado: 'NAO_APLICAVEL',
+                janelaContador: null,
+                contadorDiario: null,
+                diaLocal: null,
+                bloqueadoAte: null,
+            };
+        }
+
+        if (!state) {
+            state = {
+                telefone,
+                estado: EstadoEscalonamento.BOT,
+                motivo: null,
+                escaladoEm: null,
+                avisoEsperaEnviadoEm: null,
+                avisoMidiaEnviadoEm: null,
+                janelaInicioEm: input.agora,
+                janelaContador: 1,
+                bloqueadoAte: null,
+                avisoLimiteEnviadoEm: null,
+                diaLocal: input.diaLocal,
+                contadorDiario: 1,
+                humanoUltimaMensagemEm: null,
+                expiraEm: null,
+                atualizadoEm: input.agora,
+            };
+            this.states.set(telefone, state);
+        } else {
+            const emSoftblock = Boolean(
+                state.bloqueadoAte && state.bloqueadoAte > input.agora,
+            );
+            const janelaExpirada =
+                !state.janelaInicioEm ||
+                state.janelaInicioEm.getTime() <=
+                    input.agora.getTime() - input.windowMs;
+            state.janelaContador = emSoftblock
+                ? state.janelaContador
+                : janelaExpirada
+                  ? 1
+                  : state.janelaContador + 1;
+            state.janelaInicioEm = emSoftblock
+                ? state.janelaInicioEm
+                : janelaExpirada
+                  ? input.agora
+                  : state.janelaInicioEm;
+            state.contadorDiario =
+                state.diaLocal === input.diaLocal
+                    ? state.contadorDiario + 1
+                    : 1;
+            state.diaLocal = input.diaLocal;
+            state.atualizadoEm = input.agora;
+
+            if (!emSoftblock) {
+                state.bloqueadoAte =
+                    state.janelaContador > input.maxMessages
+                        ? new Date(input.agora.getTime() + input.softblockMs)
+                        : null;
+                state.avisoLimiteEnviadoEm = null;
+            }
+        }
+
+        if (state.contadorDiario > input.dailyMaxMessages) {
+            return {
+                resultado: 'TETO_DIARIO',
+                janelaContador: state.janelaContador,
+                contadorDiario: state.contadorDiario,
+                diaLocal: state.diaLocal,
+                bloqueadoAte: state.bloqueadoAte,
+            };
+        }
+        if (!state.bloqueadoAte || state.bloqueadoAte <= input.agora) {
+            return {
+                resultado: 'PERMITIDO',
+                janelaContador: state.janelaContador,
+                contadorDiario: state.contadorDiario,
+                diaLocal: state.diaLocal,
+                bloqueadoAte: state.bloqueadoAte,
+            };
+        }
+        if (state.avisoLimiteEnviadoEm === null) {
+            state.avisoLimiteEnviadoEm = input.agora;
+            return {
+                resultado: 'BLOQUEADO_PRIMEIRO_AVISO',
+                janelaContador: state.janelaContador,
+                contadorDiario: state.contadorDiario,
+                diaLocal: state.diaLocal,
+                bloqueadoAte: state.bloqueadoAte,
+            };
+        }
+        return {
+            resultado: 'BLOQUEADO_SILENCIO',
+            janelaContador: state.janelaContador,
+            contadorDiario: state.contadorDiario,
+            diaLocal: state.diaLocal,
+            bloqueadoAte: state.bloqueadoAte,
+        };
+    }
+
+    async liberarAvisoLimite(
+        telefone: string,
+        reivindicadoEm: Date,
+    ): Promise<void> {
+        const state = this.states.get(telefone);
+        if (
+            state?.estado === EstadoEscalonamento.BOT &&
+            state.avisoLimiteEnviadoEm?.getTime() === reivindicadoEm.getTime()
+        ) {
+            state.avisoLimiteEnviadoEm = null;
             state.atualizadoEm = new Date();
         }
     }

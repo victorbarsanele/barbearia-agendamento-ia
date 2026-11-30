@@ -93,6 +93,7 @@ import type {
     PendingAgendamento,
     PendingAgendamentoRepository,
 } from '../repositories/pending-agendamento.repository';
+import { setPendingAgendamentoRepository } from '../repositories/pending-agendamento.repository';
 import type { IncomingWhatsAppMessage } from '../whatsapp/types';
 import { RecentConfirmationStore } from './recent-confirmation.store';
 import { ResumoEnviadoStore } from './resumo-enviado.store';
@@ -253,6 +254,8 @@ const escalationRepository = {
     liberarAviso: vi.fn(),
     reivindicarAvisoMidia: vi.fn(),
     liberarAvisoMidia: vi.fn(),
+    contabilizarMensagemBot: vi.fn(),
+    liberarAvisoLimite: vi.fn(),
     registrarRespostaHumana: vi.fn(),
     registrarRespostaHumanaIdempotente: vi.fn(),
 } as unknown as EscalationStateRepository;
@@ -313,6 +316,16 @@ beforeEach(() => {
     currentTime = new Date('2026-10-15T12:00:00.000Z');
     vi.setSystemTime(currentTime);
     vi.resetAllMocks();
+    escalationRepository.contabilizarMensagemBot = vi.fn().mockResolvedValue({
+        resultado: 'PERMITIDO',
+        janelaContador: 1,
+        contadorDiario: 1,
+        diaLocal: '2026-10-15',
+        bloqueadoAte: null,
+    });
+    escalationRepository.liberarAvisoLimite = vi
+        .fn()
+        .mockResolvedValue(undefined);
     vi.stubEnv('GEMINI_API_KEY', 'test-key');
     vi.stubEnv('MIN_ANTECEDENCIA_MINUTOS', '60');
     vi.stubEnv('CONFIRMACAO_TOLERANCIA_MINUTOS', '0');
@@ -326,6 +339,7 @@ beforeEach(() => {
         now: () => currentTime,
     });
     __testables.setPendingAgendamentoRepository(pendingRepository);
+    setPendingAgendamentoRepository(pendingRepository);
     __testables.setResumoEnviadoStore(summaryStore);
     __testables.setRecentConfirmationStore(confirmationStore);
     __testables.setEscalationStateRepository(escalationRepository);
@@ -592,14 +606,22 @@ describe('gemini confirmation fast path', () => {
         });
     });
 
-    it('envia mensagem sem letras ou dígitos ao Gemini quando não há rascunho', async () => {
-        await processarMensagemWhatsapp(phone, '?', 'message-question-mark');
-
-        expect(mocks.generateContent).toHaveBeenCalledTimes(1);
-        expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
+    it('ignora mensagem inbound sem letras ou dígitos quando não há rascunho', async () => {
+        await processarMensagemRecebida({
+            provider: 'ycloud',
+            messageId: 'message-question-mark',
             phone,
-            'Resposta do Gemini.',
-        );
+            alternateUserId: null,
+            kind: 'text',
+            rawType: 'text',
+            rawSubtype: null,
+            text: '?',
+            isGroup: false,
+            isFromMe: false,
+        });
+
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
     });
 
     it.each([EstadoEscalonamento.ESCALADO, EstadoEscalonamento.HUMANO_ATIVO])(
