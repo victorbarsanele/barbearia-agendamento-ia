@@ -158,6 +158,8 @@ Configure webhook como `https://<seu-backend>/webhook/ycloud`. Inscreva `whatsap
 
 `WHATSAPP_ALLOWLIST` é recurso opcional para validação, não está ativa em produção. Lista vazia ou variável ausente desativa filtro.
 
+Mensagens de texto recebidas em estado BOT têm rate limit persistido por telefone: janela padrão de 60 s com até 8 mensagens, softblock de 5 min e teto de 80 mensagens por dia local (`America/Sao_Paulo`). O aviso do softblock é configurável por `WHATSAPP_RATE_LIMIT_NOTICE_TEXT`; os detalhes e defaults estão em [docs/ENV.md](docs/ENV.md).
+
 Respostas dentro da janela usam texto; notificações proativas usam templates aprovados `aviso_reagendamento`, `aviso_cancelamento` e `aviso_atendimento_humano_v2`. Reativação usa o template de Marketing `notificar_inativo`, com botões de resposta rápida “Quero agendar” e “Não receber mais”.
 
 #### 6.5 Evolution (rollback)

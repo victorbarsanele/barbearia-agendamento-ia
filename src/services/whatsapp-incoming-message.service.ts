@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { formatInTimeZone } from 'date-fns-tz';
 import {
     escalarParaHumano,
     obterEstadoEscalonamento,
@@ -8,7 +9,11 @@ import {
 } from './gemini.service';
 import { EstadoEscalonamento } from '@prisma/client';
 import { IncomingWhatsAppMessage } from '../whatsapp/types';
-import { getEscalationStateRepository } from '../repositories/escalation-state.repository';
+import {
+    getEscalationStateRepository,
+    type IncomingMessageRateLimitDecision,
+} from '../repositories/escalation-state.repository';
+import { getPendingAgendamentoRepository } from '../repositories/pending-agendamento.repository';
 import { describeSafeError } from '../whatsapp/audio-error';
 import { getAudioConfig } from '../whatsapp/audio-config';
 import {
@@ -21,6 +26,10 @@ import { AudioLimiter, AudioQueueFullError } from '../whatsapp/audio-limiter';
 import { runExclusive } from '../utils/phone-queue';
 import { carregarIdentidadeBarbeiro } from '../utils/barbeiro-identidade';
 import { detectarPedidoHumano } from '../utils/pedido-humano';
+import { normalizarTelefone } from '../utils/telefone';
+import { ehConfirmacaoInequivoca } from '../utils/confirmacao-cliente';
+import { TIME_ZONE } from './horario-funcionamento';
+import { parseWhatsAppRateLimitConfig } from '../whatsapp/whatsapp-rate-limit-config';
 import type { GeminiUsageContext } from './gemini-usage';
 
 const MAX_MESSAGE_LENGTH = 500;
@@ -86,6 +95,15 @@ function evaluateIncomingMessage(message: string): BlockDecision {
 
 function mascararTelefone(phone: string): string {
     return `${'*'.repeat(Math.max(0, phone.length - 4))}${phone.slice(-4)}`;
+}
+
+function temConteudo(text: string): boolean {
+    const normalized = text
+        .normalize('NFKC')
+        .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
+        .replace(/\s+/gu, ' ')
+        .trim();
+    return /[\p{L}\p{N}]/u.test(normalized);
 }
 
 function getMediaNoticeCooldownMs(): number {
@@ -347,25 +365,28 @@ async function processarTextoDeCliente(
     text: string,
     messageId: string | null,
     usageContext: GeminiUsageContext,
+    prefiltersPassed = false,
 ): Promise<void> {
-    const estado = await obterEstadoEscalonamento(phone);
+    if (!prefiltersPassed) {
+        const estado = await obterEstadoEscalonamento(phone);
 
-    if (
-        estado?.estado === EstadoEscalonamento.ESCALADO ||
-        estado?.estado === EstadoEscalonamento.HUMANO_ATIVO
-    ) {
-        console.debug(
-            `[WEBHOOK] Mensagem ignorada durante escalonamento | numero: ${mascararTelefone(phone)}`,
-        );
-        return;
-    }
+        if (
+            estado?.estado === EstadoEscalonamento.ESCALADO ||
+            estado?.estado === EstadoEscalonamento.HUMANO_ATIVO
+        ) {
+            console.debug(
+                `[WEBHOOK] Mensagem ignorada durante escalonamento | numero: ${mascararTelefone(phone)}`,
+            );
+            return;
+        }
 
-    if (detectarPedidoHumano(text, carregarIdentidadeBarbeiro())) {
-        console.info('[WEBHOOK] Pedido de atendimento humano escalonado', {
-            origem: 'prefiltro',
-        });
-        await escalarParaHumano(phone, 'palavra_chave');
-        return;
+        if (detectarPedidoHumano(text, carregarIdentidadeBarbeiro())) {
+            console.info('[WEBHOOK] Pedido de atendimento humano escalonado', {
+                origem: 'prefiltro',
+            });
+            await escalarParaHumano(phone, 'palavra_chave');
+            return;
+        }
     }
 
     const blockDecision = evaluateIncomingMessage(text);
@@ -443,11 +464,143 @@ async function processarMensagemRecebidaInterno(
             return;
         }
 
+        const estado = await obterEstadoEscalonamento(phone);
+        if (
+            estado?.estado === EstadoEscalonamento.ESCALADO ||
+            estado?.estado === EstadoEscalonamento.HUMANO_ATIVO
+        ) {
+            console.debug(
+                `[WEBHOOK] Mensagem ignorada durante escalonamento | numero: ${mascararTelefone(phone)}`,
+            );
+            return;
+        }
+
+        if (detectarPedidoHumano(text, carregarIdentidadeBarbeiro())) {
+            console.info('[WEBHOOK] Pedido de atendimento humano escalonado', {
+                origem: 'prefiltro',
+            });
+            await escalarParaHumano(phone, 'palavra_chave');
+            return;
+        }
+
+        const rateLimitConfig = parseWhatsAppRateLimitConfig();
+        const now = new Date();
+        const configuredBarberPhone = process.env.BARBER_PHONE?.trim();
+        const isBarberPhone = Boolean(
+            configuredBarberPhone &&
+            normalizarTelefone(phone) ===
+                normalizarTelefone(configuredBarberPhone),
+        );
+        const isQuickReply = message.rawType === 'button';
+        let rateLimitDecision: IncomingMessageRateLimitDecision = {
+            resultado: 'PERMITIDO' as const,
+            janelaContador: null as number | null,
+            contadorDiario: null as number | null,
+            diaLocal: null as string | null,
+            bloqueadoAte: null as Date | null,
+        };
+
+        if (!isBarberPhone && !isQuickReply) {
+            rateLimitDecision =
+                await getEscalationStateRepository().contabilizarMensagemBot(
+                    phone,
+                    {
+                        agora: now,
+                        diaLocal: formatInTimeZone(
+                            now,
+                            TIME_ZONE,
+                            'yyyy-MM-dd',
+                        ),
+                        windowMs: rateLimitConfig.windowMs,
+                        maxMessages: rateLimitConfig.maxMessages,
+                        softblockMs: rateLimitConfig.softblockMs,
+                        dailyMaxMessages: rateLimitConfig.dailyMaxMessages,
+                    },
+                );
+        }
+
+        if (rateLimitDecision.resultado === 'TETO_DIARIO') {
+            console.info('[WEBHOOK] teto_diario_excedido', {
+                evento: 'teto_diario_excedido',
+                diaLocal: rateLimitDecision.diaLocal,
+                contador: rateLimitDecision.contadorDiario,
+                telefone: mascararTelefone(phone),
+            });
+            return;
+        }
+
+        if (
+            rateLimitDecision.resultado === 'BLOQUEADO_SILENCIO' ||
+            rateLimitDecision.resultado === 'BLOQUEADO_PRIMEIRO_AVISO'
+        ) {
+            console.info('[WEBHOOK] rate_limit_excedido', {
+                evento: 'rate_limit_excedido',
+                contador: rateLimitDecision.janelaContador,
+                limite: rateLimitConfig.maxMessages,
+                janelaMs: rateLimitConfig.windowMs,
+                telefone: mascararTelefone(phone),
+            });
+
+            if (rateLimitDecision.resultado === 'BLOQUEADO_PRIMEIRO_AVISO') {
+                const claimedAt = now;
+                try {
+                    await sendWhatsAppText(phone, rateLimitConfig.noticeText);
+                    console.info('[WEBHOOK] softblock_aviso_enviado', {
+                        evento: 'softblock_aviso_enviado',
+                        telefone: mascararTelefone(phone),
+                    });
+                } catch (error) {
+                    try {
+                        await getEscalationStateRepository().liberarAvisoLimite(
+                            phone,
+                            claimedAt,
+                        );
+                    } catch {
+                        console.error(
+                            '[WEBHOOK] Falha ao liberar claim do aviso de limite.',
+                        );
+                    }
+                    console.error(
+                        '[WEBHOOK] Falha ao enviar aviso de limite.',
+                        { erro: describeSafeError(error) },
+                    );
+                }
+            }
+            return;
+        }
+
+        if (rateLimitDecision.resultado === 'NAO_APLICAVEL') {
+            await processarTextoDeCliente(
+                phone,
+                text,
+                message.messageId,
+                usageContext,
+            );
+            return;
+        }
+
+        if (
+            !temConteudo(text) &&
+            !ehConfirmacaoInequivoca(text) &&
+            !(await getPendingAgendamentoRepository().obterValido(
+                phone,
+                new Date(),
+            ))
+        ) {
+            console.info('[WEBHOOK] mensagem_sem_conteudo_ignorada', {
+                evento: 'mensagem_sem_conteudo_ignorada',
+                motivo: 'sem_letras_ou_numeros',
+                telefone: mascararTelefone(phone),
+            });
+            return;
+        }
+
         await processarTextoDeCliente(
             phone,
             text,
             message.messageId,
             usageContext,
+            true,
         );
     } catch {
         console.error('[WEBHOOK] Falha no processamento assíncrono.');

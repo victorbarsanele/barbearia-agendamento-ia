@@ -11,6 +11,27 @@ const MESSAGE_IDS = [
 ];
 
 describe('PrismaEscalationStateRepository claim integration', () => {
+    function rateLimitInput(
+        agora = new Date(),
+        overrides: Partial<{
+            diaLocal: string;
+            windowMs: number;
+            maxMessages: number;
+            softblockMs: number;
+            dailyMaxMessages: number;
+        }> = {},
+    ) {
+        return {
+            agora,
+            diaLocal: '2026-11-29',
+            windowMs: 60_000,
+            maxMessages: 2,
+            softblockMs: 300_000,
+            dailyMaxMessages: 100,
+            ...overrides,
+        };
+    }
+
     async function cleanup(): Promise<void> {
         await prisma.escalonamentoWhatsApp.deleteMany({
             where: { telefone: PHONE },
@@ -25,6 +46,102 @@ describe('PrismaEscalationStateRepository claim integration', () => {
 
     beforeEach(cleanup);
     afterEach(cleanup);
+
+    it('allows exactly one softblock notice claim under concurrent messages', async () => {
+        const repository = new PrismaEscalationStateRepository(prisma);
+        const now = new Date();
+        const results = await Promise.all(
+            Array.from({ length: 10 }, () =>
+                repository.contabilizarMensagemBot(PHONE, rateLimitInput(now)),
+            ),
+        );
+
+        expect(
+            results.filter(
+                (result) => result.resultado === 'BLOQUEADO_PRIMEIRO_AVISO',
+            ),
+        ).toHaveLength(1);
+        expect(
+            results.filter(
+                (result) => result.resultado === 'BLOQUEADO_SILENCIO',
+            ),
+        ).toHaveLength(7);
+
+        const state = await prisma.escalonamentoWhatsApp.findUnique({
+            where: { telefone: PHONE },
+        });
+        expect(state).toMatchObject({
+            janelaContador: 3,
+            contadorDiario: 10,
+            estado: EstadoEscalonamento.BOT,
+        });
+        expect(state?.bloqueadoAte).not.toBeNull();
+        expect(state?.avisoLimiteEnviadoEm).not.toBeNull();
+    });
+
+    it('persists rate-limit counters across repository recreation', async () => {
+        const now = new Date();
+        const firstRepository = new PrismaEscalationStateRepository(prisma);
+        const secondRepository = new PrismaEscalationStateRepository(prisma);
+
+        await firstRepository.contabilizarMensagemBot(
+            PHONE,
+            rateLimitInput(now, { maxMessages: 5 }),
+        );
+        const second = await secondRepository.contabilizarMensagemBot(
+            PHONE,
+            rateLimitInput(new Date(now.getTime() + 1), { maxMessages: 5 }),
+        );
+
+        expect(second).toMatchObject({
+            resultado: 'PERMITIDO',
+            janelaContador: 2,
+            contadorDiario: 2,
+        });
+    });
+
+    it('enforces the daily ceiling and resets it for the next local day', async () => {
+        const repository = new PrismaEscalationStateRepository(prisma);
+        const firstDay = new Date('2026-11-29T02:59:00.000Z');
+        const nextLocalDay = new Date('2026-11-29T03:01:00.000Z');
+
+        expect(
+            (
+                await repository.contabilizarMensagemBot(
+                    PHONE,
+                    rateLimitInput(firstDay, {
+                        diaLocal: '2026-11-28',
+                        maxMessages: 10,
+                        dailyMaxMessages: 1,
+                    }),
+                )
+            ).resultado,
+        ).toBe('PERMITIDO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(
+                    PHONE,
+                    rateLimitInput(nextLocalDay, {
+                        diaLocal: '2026-11-29',
+                        maxMessages: 10,
+                        dailyMaxMessages: 1,
+                    }),
+                )
+            ).resultado,
+        ).toBe('PERMITIDO');
+        expect(
+            (
+                await repository.contabilizarMensagemBot(
+                    PHONE,
+                    rateLimitInput(new Date(nextLocalDay.getTime() + 1000), {
+                        diaLocal: '2026-11-29',
+                        maxMessages: 10,
+                        dailyMaxMessages: 1,
+                    }),
+                )
+            ).resultado,
+        ).toBe('TETO_DIARIO');
+    });
 
     it('allows only one concurrent wait-message claim', async () => {
         const repository = new PrismaEscalationStateRepository(prisma);
@@ -44,9 +161,11 @@ describe('PrismaEscalationStateRepository claim integration', () => {
 
         expect(claims.filter((claim) => claim.reivindicado)).toHaveLength(1);
         expect(
-            (await prisma.escalonamentoWhatsApp.findUnique({
-                where: { telefone: PHONE },
-            }))?.estado,
+            (
+                await prisma.escalonamentoWhatsApp.findUnique({
+                    where: { telefone: PHONE },
+                })
+            )?.estado,
         ).toBe(EstadoEscalonamento.ESCALADO);
     });
 
@@ -55,19 +174,17 @@ describe('PrismaEscalationStateRepository claim integration', () => {
         const now = new Date();
         const claims = await Promise.all(
             Array.from({ length: 10 }, () =>
-                repository.reivindicarAvisoMidia(
-                    PHONE,
-                    now,
-                    10 * 60 * 1000,
-                ),
+                repository.reivindicarAvisoMidia(PHONE, now, 10 * 60 * 1000),
             ),
         );
 
         expect(claims.filter((claim) => claim.reivindicado)).toHaveLength(1);
         expect(
-            (await prisma.escalonamentoWhatsApp.findUnique({
-                where: { telefone: PHONE },
-            }))?.estado,
+            (
+                await prisma.escalonamentoWhatsApp.findUnique({
+                    where: { telefone: PHONE },
+                })
+            )?.estado,
         ).toBe(EstadoEscalonamento.BOT);
     });
 
@@ -192,10 +309,13 @@ function criarClientComFalhaNoUpsert(client: PrismaClient): PrismaClient {
             ) =>
                 target.$transaction(async (transactionClient) => {
                     const failingTransaction = new Proxy(transactionClient, {
-                        get(transactionTarget, transactionProperty, transactionReceiver) {
+                        get(
+                            transactionTarget,
+                            transactionProperty,
+                            transactionReceiver,
+                        ) {
                             if (
-                                transactionProperty !==
-                                'escalonamentoWhatsApp'
+                                transactionProperty !== 'escalonamentoWhatsApp'
                             ) {
                                 return Reflect.get(
                                     transactionTarget,
@@ -219,9 +339,7 @@ function criarClientComFalhaNoUpsert(client: PrismaClient): PrismaClient {
                                         );
                                     }
                                     return () => {
-                                        throw new Error(
-                                            'FALHA_FORCADA_TESTE',
-                                        );
+                                        throw new Error('FALHA_FORCADA_TESTE');
                                     };
                                 },
                             });
