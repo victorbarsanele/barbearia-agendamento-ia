@@ -11,6 +11,7 @@ import { IncomingWhatsAppMessage } from '../whatsapp/types';
 import {
     InMemoryEscalationStateRepository,
     setEscalationStateRepository,
+    type IncomingMessageRateLimitDecision,
 } from '../repositories/escalation-state.repository';
 import {
     InMemoryPendingAgendamentoRepository,
@@ -53,6 +54,21 @@ vi.mock('../whatsapp/audio-limiter', () => ({
 
 const phone = '5511999999999';
 let pendingRepository: InMemoryPendingAgendamentoRepository;
+
+function makeRateLimitDecision(
+    resultado: IncomingMessageRateLimitDecision['resultado'],
+): IncomingMessageRateLimitDecision {
+    return {
+        resultado,
+        janelaContador: resultado === 'PERMITIDO' ? 1 : 2,
+        contadorDiario: resultado === 'PERMITIDO' ? 1 : 2,
+        diaLocal: '2026-11-29',
+        bloqueadoAte:
+            resultado === 'PERMITIDO' || resultado === 'NAO_APLICAVEL'
+                ? null
+                : new Date('2026-11-29T12:05:00.000Z'),
+    };
+}
 
 function criarMensagem(text: string): IncomingWhatsAppMessage {
     return {
@@ -193,7 +209,14 @@ describe('processarMensagemRecebida', () => {
     });
 
     it('sends one fixed softblock notice and then stays silent', async () => {
-        vi.stubEnv('WHATSAPP_RATE_LIMIT_MAX_MESSAGES', '1');
+        const repository = new InMemoryEscalationStateRepository();
+        vi.spyOn(repository, 'contabilizarMensagemBot')
+            .mockResolvedValueOnce(makeRateLimitDecision('PERMITIDO'))
+            .mockResolvedValueOnce(
+                makeRateLimitDecision('BLOQUEADO_PRIMEIRO_AVISO'),
+            )
+            .mockResolvedValueOnce(makeRateLimitDecision('BLOQUEADO_SILENCIO'));
+        setEscalationStateRepository(repository);
 
         await processarMensagemRecebida(criarMensagem('oi'));
         await processarMensagemRecebida({
@@ -214,7 +237,17 @@ describe('processarMensagemRecebida', () => {
     });
 
     it('releases the softblock notice claim when sending fails', async () => {
-        vi.stubEnv('WHATSAPP_RATE_LIMIT_MAX_MESSAGES', '1');
+        const repository = new InMemoryEscalationStateRepository();
+        vi.spyOn(repository, 'contabilizarMensagemBot')
+            .mockResolvedValueOnce(makeRateLimitDecision('PERMITIDO'))
+            .mockResolvedValueOnce(
+                makeRateLimitDecision('BLOQUEADO_PRIMEIRO_AVISO'),
+            )
+            .mockResolvedValueOnce(
+                makeRateLimitDecision('BLOQUEADO_PRIMEIRO_AVISO'),
+            );
+        const releaseNotice = vi.spyOn(repository, 'liberarAvisoLimite');
+        setEscalationStateRepository(repository);
         vi.mocked(sendWhatsAppText)
             .mockRejectedValueOnce(new Error('provider unavailable'))
             .mockResolvedValueOnce();
@@ -230,6 +263,7 @@ describe('processarMensagemRecebida', () => {
         });
 
         expect(sendWhatsAppText).toHaveBeenCalledTimes(2);
+        expect(releaseNotice).toHaveBeenCalledTimes(1);
     });
 
     it('propaga origem texto e correlationId aleatório ao Gemini', async () => {
