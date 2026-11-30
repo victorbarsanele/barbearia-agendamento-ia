@@ -102,6 +102,7 @@ function criarAudio(): IncomingWhatsAppMessage {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('BARBER_PHONE', '');
     vi.mocked(escalarParaHumano).mockResolvedValue();
     vi.mocked(obterEstadoEscalonamento).mockResolvedValue(null);
     vi.mocked(processarMensagemWhatsapp).mockResolvedValue();
