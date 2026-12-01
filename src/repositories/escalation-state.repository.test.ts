@@ -405,3 +405,31 @@ describe('InMemoryEscalationStateRepository', () => {
         );
     });
 });
+
+describe('InMemoryEscalationStateRepository orçamento de mídia', () => {
+    const base = { agora: NOW, windowMs: 1000, maxClassificacoes: 2 };
+
+    it('permite até o limite, nega acima e zera ao fim da janela fixa', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        const r = (ms: number) =>
+            repository.consumirOrcamentoClassificacaoMidia(PHONE, {
+                ...base,
+                agora: new Date(NOW.getTime() + ms),
+            });
+
+        expect(await r(0)).toBe(true);
+        expect(await r(100)).toBe(true);
+        expect(await r(200)).toBe(false);
+        expect(await r(999)).toBe(false);
+        expect(await r(1000)).toBe(true);
+    });
+
+    it('nega quando o estado não é BOT', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        await escalate(repository);
+
+        expect(
+            await repository.consumirOrcamentoClassificacaoMidia(PHONE, base),
+        ).toBe(false);
+    });
+});

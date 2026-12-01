@@ -295,6 +295,37 @@ describe('PrismaEscalationStateRepository claim integration', () => {
             ),
         ).resolves.toMatchObject({ duplicado: false });
     });
+
+    it('budget de classificação de mídia: concorrente respeita o limite, nega não-BOT e zera na janela', async () => {
+        const repository = new PrismaEscalationStateRepository(prisma);
+        const now = new Date();
+        const input = { agora: now, windowMs: 60_000, maxClassificacoes: 3 };
+
+        const results = await Promise.all(
+            Array.from({ length: 8 }, () =>
+                repository.consumirOrcamentoClassificacaoMidia(PHONE, input),
+            ),
+        );
+        expect(results.filter(Boolean)).toHaveLength(3);
+
+        expect(
+            await repository.consumirOrcamentoClassificacaoMidia(PHONE, {
+                ...input,
+                agora: new Date(now.getTime() + 60_001),
+            }),
+        ).toBe(true);
+
+        await prisma.escalonamentoWhatsApp.update({
+            where: { telefone: PHONE },
+            data: { estado: EstadoEscalonamento.HUMANO_ATIVO },
+        });
+        expect(
+            await repository.consumirOrcamentoClassificacaoMidia(PHONE, {
+                ...input,
+                agora: new Date(now.getTime() + 120_000),
+            }),
+        ).toBe(false);
+    });
 });
 
 function criarClientComFalhaNoUpsert(client: PrismaClient): PrismaClient {

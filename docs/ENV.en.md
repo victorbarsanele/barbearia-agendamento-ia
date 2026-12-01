@@ -83,15 +83,21 @@ Defaults below describe code behavior when a variable is unset. “Required” m
 
 ## Media and audio
 
-| Variable                      | Required | Default  | Range/rule                                                       | Description                                      |
-| ----------------------------- | -------- | -------- | ---------------------------------------------------------------- | ------------------------------------------------ |
-| `MEDIA_NOTICE_COOLDOWN_MS`    | No       | `600000` | Finite number `>= 0`; invalid values use fallback                | Minimum interval between non-text media notices. |
-| `AUDIO_TRANSCRIPTION_ENABLED` | No       | Disabled | Only exact value `true` enables transcription                    | Enables transcription of received audio.         |
-| `AUDIO_MAX_BYTES`             | No       | `600000` | Finite number `> 0`; invalid values use fallback; no upper bound | Maximum downloaded audio size in bytes.          |
-| `AUDIO_DOWNLOAD_TIMEOUT_MS`   | No       | `10000`  | Finite number `> 0`; invalid values use fallback                 | Audio download timeout in milliseconds.          |
-| `AUDIO_TRANSCRIBE_TIMEOUT_MS` | No       | `30000`  | Finite number `> 0`; invalid values use fallback                 | Transcription timeout in milliseconds.           |
-| `AUDIO_MAX_CONCURRENCY`       | No       | `3`      | Finite number `> 0`; invalid values use fallback                 | Maximum concurrent transcriptions.               |
-| `AUDIO_MAX_QUEUE`             | No       | `10`     | Finite number `> 0`; invalid values use fallback                 | Maximum queued audio items.                      |
+| Variable                      | Required | Default  | Range/rule                                                       | Description                                                                                                                                              |
+| ----------------------------- | -------- | -------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MEDIA_NOTICE_COOLDOWN_MS`    | No       | `600000` | Finite number `>= 0`; invalid values use fallback                | Minimum interval between non-text media notices.                                                                                                         |
+| `AVALIACAO_GOOGLE_ENABLED`    | No       | `false`  | Only `true` enables                                              | YCloud: image/PDF classified as a Pix receipt (confidence >= 0.85) with an already started appointment today sends the review link, once per client/day. |
+| `GOOGLE_REVIEW_URL`           | No       | empty    | Valid `https` URL; invalid disables the flow                     | Google review link sent to the client.                                                                                                                   |
+| `COMPROVANTE_MAX_CLASSIFICACOES` | No | `3` | Positive integer | Max media classifications per phone per window; beyond it the default notice is sent without downloading. |
+| `COMPROVANTE_JANELA_MS` | No | `600000` | Positive integer (ms) | Fixed window for the budget above. |
+| `COMPROVANTE_MAX_BYTES` | No | `3000000` | Positive integer | Max media size downloaded for classification. Conservative default; the Gemini `inlineData` limit is unverified. |
+| `COMPROVANTE_DOWNLOAD_TIMEOUT_MS` | No | `15000` | Positive integer (ms) | Receipt media download timeout. Independent of `AUDIO_*`. |
+| `AUDIO_TRANSCRIPTION_ENABLED` | No       | Disabled | Only exact value `true` enables transcription                    | Enables transcription of received audio.                                                                                                                 |
+| `AUDIO_MAX_BYTES`             | No       | `600000` | Finite number `> 0`; invalid values use fallback; no upper bound | Maximum downloaded audio size in bytes.                                                                                                                  |
+| `AUDIO_DOWNLOAD_TIMEOUT_MS`   | No       | `10000`  | Finite number `> 0`; invalid values use fallback                 | Audio download timeout in milliseconds.                                                                                                                  |
+| `AUDIO_TRANSCRIBE_TIMEOUT_MS` | No       | `30000`  | Finite number `> 0`; invalid values use fallback                 | Transcription timeout in milliseconds.                                                                                                                   |
+| `AUDIO_MAX_CONCURRENCY`       | No       | `3`      | Finite number `> 0`; invalid values use fallback                 | Maximum concurrent transcriptions.                                                                                                                       |
+| `AUDIO_MAX_QUEUE`             | No       | `10`     | Finite number `> 0`; invalid values use fallback                 | Maximum queued audio items.                                                                                                                              |
 
 Numeric `AUDIO_*` values have no upper bound and are not required to be integers.
 

@@ -69,6 +69,7 @@ import * as agendamentoService from './agendamento.service';
 import { listarPeriodosBloqueados } from '../utils/periodos-bloqueados';
 import {
     __testables,
+    classificarMidiaComprovante,
     processarMensagemWhatsapp,
     transcreverAudio,
 } from './gemini.service';
@@ -3166,5 +3167,71 @@ describe('gemini.service audio transcription', () => {
         expect(serialized).toContain('extra');
         expect(serialized).not.toContain(sentinel);
         warnLog.mockRestore();
+    });
+});
+
+describe('gemini.service classificação de comprovante', () => {
+    beforeEach(() => {
+        geminiMocks.generateContent.mockReset();
+        vi.stubEnv('GEMINI_API_KEY', 'gemini-test-key');
+    });
+
+    it('envia a mídia inline sem tools e pede enum com JSON', async () => {
+        geminiMocks.generateContent.mockResolvedValueOnce({
+            text: JSON.stringify({ tipo: 'comprovante_pix', confianca: 0.93 }),
+        });
+
+        await expect(
+            classificarMidiaComprovante(Buffer.from('img'), 'image/png'),
+        ).resolves.toEqual({
+            ok: true,
+            tipo: 'comprovante_pix',
+            confianca: 0.93,
+        });
+
+        const request = geminiMocks.generateContent.mock.calls.at(-1)?.[0];
+        expect(request.contents[0].parts[0]).toEqual({
+            inlineData: {
+                mimeType: 'image/png',
+                data: Buffer.from('img').toString('base64'),
+            },
+        });
+        expect(request.config.tools).toBeUndefined();
+        expect(request.config.responseMimeType).toBe('application/json');
+        expect(request.config.responseSchema.properties.tipo.enum).toEqual([
+            'comprovante_pix',
+            'referencia_corte',
+            'outro',
+        ]);
+    });
+
+    it.each([
+        'not-json',
+        JSON.stringify({ tipo: 'pix', confianca: 0.9 }),
+        JSON.stringify({ tipo: 'comprovante_pix', confianca: 1.5 }),
+        JSON.stringify({ tipo: 'comprovante_pix', confianca: '0.9' }),
+        JSON.stringify({ confianca: 0.9 }),
+        JSON.stringify(null),
+        '',
+    ])('rejeita resposta inválida: %s', async (text) => {
+        geminiMocks.generateContent.mockResolvedValueOnce({ text });
+
+        await expect(
+            classificarMidiaComprovante(Buffer.from('img'), 'image/png'),
+        ).resolves.toEqual({ ok: false });
+    });
+
+    it('retorna falha sem vazar detalhes quando a chamada lança erro', async () => {
+        const errorLog = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => {});
+        geminiMocks.generateContent.mockRejectedValueOnce(
+            new Error('https://api.ycloud.com/media?sig=secret'),
+        );
+
+        await expect(
+            classificarMidiaComprovante(Buffer.from('img'), 'image/png'),
+        ).resolves.toEqual({ ok: false });
+        expect(JSON.stringify(errorLog.mock.calls)).not.toContain('sig=secret');
     });
 });

@@ -92,6 +92,145 @@ describe('YCloud inbound adapter', () => {
         });
     });
 
+    it('preserves full image metadata including link and caption', () => {
+        expect(
+            parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'wamid-image',
+                    from: '5511999999999',
+                    type: 'image',
+                    image: {
+                        id: 'img-1',
+                        link: 'https://api.ycloud.com/v2/whatsapp/media/download/img-1?sig=x',
+                        mime_type: 'image/jpeg',
+                        sha256: 'abc',
+                        caption: 'segue o pix',
+                    },
+                },
+            }),
+        ).toMatchObject({
+            message: {
+                kind: 'non_text',
+                rawType: 'image',
+                text: null,
+                media: {
+                    id: 'img-1',
+                    link: 'https://api.ycloud.com/v2/whatsapp/media/download/img-1?sig=x',
+                    mimeType: 'image/jpeg',
+                    sha256: 'abc',
+                    filename: null,
+                    caption: 'segue o pix',
+                },
+            },
+        });
+    });
+
+    it('keeps image media with only an id when link and caption are absent', () => {
+        expect(
+            parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'wamid-image-2',
+                    from: '5511999999999',
+                    type: 'image',
+                    image: { id: 'img-2', mime_type: 'image/png' },
+                },
+            }),
+        ).toMatchObject({
+            message: {
+                media: {
+                    id: 'img-2',
+                    link: null,
+                    mimeType: 'image/png',
+                    sha256: null,
+                    caption: null,
+                },
+            },
+        });
+    });
+
+    it('preserves full document metadata including filename', () => {
+        expect(
+            parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'wamid-doc',
+                    from: '5511999999999',
+                    type: 'document',
+                    document: {
+                        id: 'doc-1',
+                        link: 'https://api.ycloud.com/v2/whatsapp/media/download/doc-1?sig=x',
+                        mime_type: 'application/pdf',
+                        sha256: 'def',
+                        filename: 'comprovante.pdf',
+                        caption: 'pago',
+                    },
+                },
+            }),
+        ).toMatchObject({
+            message: {
+                kind: 'non_text',
+                rawType: 'document',
+                media: {
+                    id: 'doc-1',
+                    mimeType: 'application/pdf',
+                    sha256: 'def',
+                    filename: 'comprovante.pdf',
+                    caption: 'pago',
+                },
+            },
+        });
+    });
+
+    it('tolerates document without link, filename or caption and ignores invalid field types', () => {
+        expect(
+            parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'wamid-doc-2',
+                    from: '5511999999999',
+                    type: 'document',
+                    document: {
+                        id: 'doc-2',
+                        mime_type: 'application/pdf',
+                        filename: 42,
+                        caption: {},
+                    },
+                },
+            }),
+        ).toMatchObject({
+            message: {
+                kind: 'non_text',
+                media: {
+                    id: 'doc-2',
+                    link: null,
+                    filename: null,
+                    caption: null,
+                },
+            },
+        });
+    });
+
+    it('returns null media for image or document with a non-object payload field', () => {
+        for (const [type, value] of [
+            ['image', 'x'],
+            ['document', null],
+        ] as const) {
+            expect(
+                parseYCloudWebhookEvent({
+                    type: 'whatsapp.inbound_message.received',
+                    whatsappInboundMessage: {
+                        wamid: `wamid-bad-${type}`,
+                        from: '5511999999999',
+                        type,
+                        [type]: value,
+                    },
+                }),
+            ).toMatchObject({ message: { kind: 'non_text', media: null } });
+        }
+    });
+
     it('parses reactivation quick replies using payload and original context ID', () => {
         expect(
             parseYCloudWebhookEvent({

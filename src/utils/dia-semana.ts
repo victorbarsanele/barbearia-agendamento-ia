@@ -1,3 +1,5 @@
+import { fromZonedTime } from 'date-fns-tz';
+
 export const DIAS_SEMANA = [
     'domingo',
     'segunda',
@@ -105,4 +107,18 @@ export function dataMaisProximaComDiaDaSemana(
         }
     }
     throw new RangeError('Não foi possível resolver dia da semana.');
+}
+
+export function intervaloDoDiaEmBrasilia(instante: Date): {
+    inicio: Date;
+    fimExclusivo: Date;
+} {
+    const chave = chaveDataEmBrasilia(instante);
+    return {
+        inicio: fromZonedTime(`${chave}T00:00:00`, TIME_ZONE),
+        fimExclusivo: fromZonedTime(
+            `${somarDiasAChaveData(chave, 1)}T00:00:00`,
+            TIME_ZONE,
+        ),
+    };
 }

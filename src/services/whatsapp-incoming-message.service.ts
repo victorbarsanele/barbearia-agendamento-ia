@@ -1,12 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { formatInTimeZone } from 'date-fns-tz';
 import {
+    buscarClientePorTelefoneVariantes,
+    classificarMidiaComprovante,
     escalarParaHumano,
     obterEstadoEscalonamento,
     processarMensagemWhatsapp,
     sendWhatsAppText,
     transcreverAudio,
 } from './gemini.service';
+import { reservarAvaliacaoDoDia } from '../repositories/agendamento.repository';
+import {
+    ehComprovanteConfiavel,
+    MIME_TYPES_COMPROVANTE,
+} from './comprovante-midia';
+import {
+    getAvaliacaoGoogleConfig,
+    getComprovanteConfig,
+    MENSAGEM_COMPROVANTE_NEUTRA,
+    montarMensagemAvaliacaoGoogle,
+} from '../whatsapp/avaliacao-google-config';
 import { EstadoEscalonamento } from '@prisma/client';
 import { IncomingWhatsAppMessage } from '../whatsapp/types';
 import {
@@ -233,6 +246,190 @@ async function enviarAvisoDeMidia(
     }
 }
 
+type ResultadoComprovante =
+    | 'avaliacao_enviada'
+    | 'avaliacao_falha_envio'
+    | 'resposta_neutra_enviada'
+    | 'resposta_neutra_falha'
+    | 'silencioso'
+    | 'estado_nao_bot'
+    | 'aviso_padrao';
+
+async function estadoAindaBot(phone: string): Promise<boolean> {
+    const estado = await obterEstadoEscalonamento(phone);
+    return !estado || estado.estado === EstadoEscalonamento.BOT;
+}
+
+// O cooldown de mídia só é reivindicado ao enviar o aviso padrão; o custo do Gemini é limitado pelo orçamento por telefone.
+async function tentarFluxoComprovante(
+    phone: string,
+    message: IncomingWhatsAppMessage,
+    estadoAtual: EstadoEscalonamento,
+    reviewUrl: string,
+    usageContext: GeminiUsageContext,
+): Promise<void> {
+    const rawType = message.rawType ?? 'non_text';
+    const config = getComprovanteConfig();
+    const media = message.media;
+
+    let resultado: ResultadoComprovante = 'aviso_padrao';
+    let motivo = 'nao_comprovante';
+    try {
+        const mimePayload = normalizeAudioMimeType(media?.mimeType);
+        if (mimePayload && !MIME_TYPES_COMPROVANTE.has(mimePayload)) {
+            motivo = 'mime_nao_suportado';
+        } else if (
+            !(await getEscalationStateRepository().consumirOrcamentoClassificacaoMidia(
+                phone,
+                {
+                    agora: new Date(),
+                    windowMs: config.janelaMs,
+                    maxClassificacoes: config.maxClassificacoes,
+                },
+            ))
+        ) {
+            motivo = 'orcamento_esgotado';
+        } else {
+            const release = await getAudioLimiter().acquire();
+            try {
+                const downloaded = await downloadYCloudMedia(
+                    media?.link ?? '',
+                    config.maxBytes,
+                    config.downloadTimeoutMs,
+                );
+                if (!downloaded.ok) {
+                    motivo = `download_${downloaded.reason}`;
+                } else {
+                    const mime =
+                        mimePayload ??
+                        normalizeAudioMimeType(downloaded.contentType);
+                    if (!mime || !MIME_TYPES_COMPROVANTE.has(mime)) {
+                        motivo = 'mime_nao_suportado';
+                    } else {
+                        const classificacao = await classificarMidiaComprovante(
+                            downloaded.data,
+                            mime,
+                            usageContext,
+                        );
+                        if (!classificacao.ok) {
+                            motivo = 'classificacao_invalida';
+                        } else if (!ehComprovanteConfiavel(classificacao)) {
+                            motivo = `tipo_${classificacao.tipo}`;
+                        } else {
+                            ({ resultado, motivo } =
+                                await responderComprovanteConfiavel(
+                                    phone,
+                                    reviewUrl,
+                                ));
+                        }
+                    }
+                }
+            } finally {
+                release();
+            }
+        }
+    } catch (error) {
+        motivo = 'erro';
+        console.error('[WEBHOOK] Falha no fluxo de comprovante.', {
+            erro: describeSafeError(error),
+        });
+    }
+
+    console.info('[WEBHOOK] comprovante_midia', {
+        provider: message.provider,
+        rawType,
+        resultado,
+        motivo,
+        telefone: mascararTelefone(phone),
+    });
+
+    if (resultado === 'aviso_padrao') {
+        if (!(await estadoAindaBot(phone))) {
+            return;
+        }
+        await enviarAvisoDeMidia(
+            phone,
+            estadoAtual,
+            MEDIA_NOTICE,
+            false,
+            message.provider,
+            rawType,
+        );
+    }
+}
+
+async function responderComprovanteConfiavel(
+    phone: string,
+    reviewUrl: string,
+): Promise<{ resultado: ResultadoComprovante; motivo: string }> {
+    const cliente = await buscarClientePorTelefoneVariantes(phone);
+    if (!cliente) {
+        return {
+            resultado: 'aviso_padrao',
+            motivo: 'cliente_nao_encontrado',
+        };
+    }
+
+    // Relido antes de reservar para não queimar a reserva do dia se um humano assumiu.
+    if (!(await estadoAindaBot(phone))) {
+        console.info('[WEBHOOK] comprovante_estado_mudou', {
+            telefone: mascararTelefone(phone),
+        });
+        return { resultado: 'estado_nao_bot', motivo: 'estado_mudou' };
+    }
+
+    const reserva = await reservarAvaliacaoDoDia(cliente.id, new Date());
+    const motivo = `reserva_${reserva.resultado}`;
+
+    if (reserva.resultado === 'RESERVADO') {
+        // Sem reverter a reserva em falha de envio: no máximo um pedido por cliente/dia.
+        try {
+            await sendWhatsAppText(
+                phone,
+                montarMensagemAvaliacaoGoogle(reviewUrl),
+            );
+            return { resultado: 'avaliacao_enviada', motivo };
+        } catch (error) {
+            console.error('[WEBHOOK] Falha ao enviar pedido de avaliação.', {
+                erro: describeSafeError(error),
+            });
+            return { resultado: 'avaliacao_falha_envio', motivo };
+        }
+    }
+
+    if (reserva.resultado === 'SEM_ELEGIVEL') {
+        return { resultado: await enviarRespostaNeutra(phone), motivo };
+    }
+
+    return { resultado: 'silencioso', motivo };
+}
+
+async function enviarRespostaNeutra(
+    phone: string,
+): Promise<ResultadoComprovante> {
+    if (!(await estadoAindaBot(phone))) {
+        console.info('[WEBHOOK] comprovante_estado_mudou', {
+            telefone: mascararTelefone(phone),
+        });
+        return 'estado_nao_bot';
+    }
+
+    try {
+        await sendWhatsAppText(phone, MENSAGEM_COMPROVANTE_NEUTRA);
+        console.info('[WEBHOOK] comprovante_resposta_neutra', {
+            resultado: 'enviada',
+            telefone: mascararTelefone(phone),
+        });
+        return 'resposta_neutra_enviada';
+    } catch (error) {
+        console.error('[WEBHOOK] comprovante_resposta_neutra', {
+            resultado: 'falha',
+            erro: describeSafeError(error),
+        });
+        return 'resposta_neutra_falha';
+    }
+}
+
 async function processarAudio(
     phone: string,
     message: IncomingWhatsAppMessage,
@@ -420,7 +617,11 @@ async function processarMensagemRecebidaInterno(
             origem:
                 message.kind === 'non_text' && message.rawType === 'audio'
                     ? 'audio'
-                    : 'texto',
+                    : message.kind === 'non_text' &&
+                        (message.rawType === 'image' ||
+                            message.rawType === 'document')
+                      ? 'comprovante'
+                      : 'texto',
             correlationId: randomUUID(),
         };
 
@@ -446,6 +647,25 @@ async function processarMensagemRecebidaInterno(
                 message.media?.link
             ) {
                 await processarAudio(phone, message, estadoAtual, usageContext);
+                return;
+            }
+
+            const avaliacaoConfig = getAvaliacaoGoogleConfig();
+            if (
+                avaliacaoConfig.enabled &&
+                avaliacaoConfig.reviewUrl &&
+                message.provider === 'ycloud' &&
+                (message.rawType === 'image' ||
+                    message.rawType === 'document') &&
+                message.media?.link
+            ) {
+                await tentarFluxoComprovante(
+                    phone,
+                    message,
+                    estadoAtual,
+                    avaliacaoConfig.reviewUrl,
+                    usageContext,
+                );
                 return;
             }
 

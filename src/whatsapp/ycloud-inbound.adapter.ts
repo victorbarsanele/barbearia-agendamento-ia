@@ -2,7 +2,7 @@ import {
     inserirNonoDigitoTelefoneWhatsApp,
     normalizarTelefone,
 } from '../utils/telefone';
-import { IncomingWhatsAppMessage } from './types';
+import { IncomingWhatsAppMessage, IncomingWhatsAppMessageMedia } from './types';
 import { resolverAcaoBotaoLembrete } from './ycloud-lembrete';
 import { resolverAcaoBotaoReativacao } from './ycloud-reativacao';
 
@@ -143,6 +143,30 @@ export function canonicalizeYCloudPhone(value: string): string | null {
     return inserirNonoDigitoTelefoneWhatsApp(digits) || null;
 }
 
+// Nomes dos campos seguem o padrão do áudio; não confirmados com payload real de imagem/PDF.
+function parseImageOrDocumentMedia(
+    messageType: string | null,
+    payload: AnyRecord,
+): IncomingWhatsAppMessageMedia | null {
+    if (messageType !== 'image' && messageType !== 'document') {
+        return null;
+    }
+
+    const record = asRecord(payload[messageType]);
+    const media: IncomingWhatsAppMessageMedia = {
+        link: stringField(record, 'link'),
+        id: stringField(record, 'id'),
+        sha256: stringField(record, 'sha256'),
+        mimeType: stringField(record, 'mime_type'),
+        filename:
+            messageType === 'document' ? stringField(record, 'filename') : null,
+        caption: stringField(record, 'caption'),
+    };
+
+    const hasData = Object.values(media).some((value) => value !== null);
+    return hasData ? media : null;
+}
+
 export function parseYCloudWebhookEvent(body: unknown): YCloudWebhookEvent {
     const root = asRecord(body);
     const eventType = stringField(root, 'type');
@@ -231,7 +255,7 @@ export function parseYCloudWebhookEvent(body: unknown): YCloudWebhookEvent {
                   sha256: stringField(audioRecord, 'sha256'),
                   mimeType: stringField(audioRecord, 'mime_type'),
               }
-            : null;
+            : parseImageOrDocumentMedia(messageType, payload);
 
     return {
         kind: 'message',
