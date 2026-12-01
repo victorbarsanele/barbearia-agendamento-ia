@@ -24,6 +24,8 @@ export interface IncomingWhatsAppMessageMedia {
     id: string | null;
     sha256: string | null;
     mimeType: string | null;
+    filename?: string | null;
+    caption?: string | null;
 }
 
 export interface IncomingWhatsAppMessage {

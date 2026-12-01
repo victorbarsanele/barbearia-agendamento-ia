@@ -3,8 +3,11 @@ import {
     type GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 
-export type GeminiUsagePurpose = 'transcricao' | 'conversa';
-export type GeminiUsageOrigin = 'texto' | 'audio';
+export type GeminiUsagePurpose =
+    | 'transcricao'
+    | 'conversa'
+    | 'classificacao_midia';
+export type GeminiUsageOrigin = 'texto' | 'audio' | 'comprovante';
 export type GeminiUsageModality = 'TEXT' | 'AUDIO' | 'IMAGE';
 
 export interface GeminiUsageContext {

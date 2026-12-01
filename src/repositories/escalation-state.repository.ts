@@ -38,6 +38,10 @@ export interface EscalationStateRepository {
         cooldownMs: number,
     ): Promise<{ reivindicado: boolean; reivindicadoEm: Date }>;
     liberarAvisoMidia(telefone: string, reivindicadoEm: Date): Promise<void>;
+    consumirOrcamentoClassificacaoMidia(
+        telefone: string,
+        input: OrcamentoClassificacaoMidiaInput,
+    ): Promise<boolean>;
     contabilizarMensagemBot(
         telefone: string,
         input: IncomingMessageRateLimitInput,
@@ -57,6 +61,12 @@ export interface EscalationStateRepository {
         agora: Date,
         ttlMs: number,
     ): Promise<{ duplicado: boolean; estado: EscalationState | null }>;
+}
+
+export interface OrcamentoClassificacaoMidiaInput {
+    agora: Date;
+    windowMs: number;
+    maxClassificacoes: number;
 }
 
 export interface IncomingMessageRateLimitInput {
@@ -364,6 +374,45 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
         });
     }
 
+    async consumirOrcamentoClassificacaoMidia(
+        telefone: string,
+        input: OrcamentoClassificacaoMidiaInput,
+    ): Promise<boolean> {
+        const prisma = await this.getPrisma();
+        const janelaExpiradaAntesDe = new Date(
+            input.agora.getTime() - input.windowMs,
+        );
+        const rows = await prisma.$queryRaw<Array<{ midiaContador: number }>>(
+            Prisma.sql`
+            INSERT INTO "escalonamentos_whatsapp" (
+                "telefone", "estado", "midiaJanelaInicioEm", "midiaContador", "atualizadoEm"
+            )
+            VALUES (${telefone}, 'BOT', ${input.agora}, 1, ${input.agora})
+            ON CONFLICT ("telefone") DO UPDATE SET
+                "midiaJanelaInicioEm" = CASE
+                    WHEN "escalonamentos_whatsapp"."midiaJanelaInicioEm" IS NULL
+                        OR "escalonamentos_whatsapp"."midiaJanelaInicioEm" <= ${janelaExpiradaAntesDe}
+                        THEN ${input.agora}
+                    ELSE "escalonamentos_whatsapp"."midiaJanelaInicioEm"
+                END,
+                "midiaContador" = CASE
+                    WHEN "escalonamentos_whatsapp"."midiaJanelaInicioEm" IS NULL
+                        OR "escalonamentos_whatsapp"."midiaJanelaInicioEm" <= ${janelaExpiradaAntesDe}
+                        THEN 1
+                    ELSE "escalonamentos_whatsapp"."midiaContador" + 1
+                END,
+                "atualizadoEm" = ${input.agora}
+            WHERE "escalonamentos_whatsapp"."estado" = 'BOT'
+            RETURNING "midiaContador"
+        `,
+        );
+
+        const row = rows[0];
+        return (
+            row !== undefined && row.midiaContador <= input.maxClassificacoes
+        );
+    }
+
     async contabilizarMensagemBot(
         telefone: string,
         input: IncomingMessageRateLimitInput,
@@ -506,6 +555,10 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
 
 export class InMemoryEscalationStateRepository implements EscalationStateRepository {
     private readonly states = new Map<string, EscalationState>();
+    private readonly orcamentoMidia = new Map<
+        string,
+        { inicio: Date; contador: number }
+    >();
     private readonly processedMessages = new Set<string>();
     falharProximoTakeover = false;
 
@@ -708,6 +761,45 @@ export class InMemoryEscalationStateRepository implements EscalationStateReposit
             state.avisoMidiaEnviadoEm = null;
             state.atualizadoEm = new Date();
         }
+    }
+
+    async consumirOrcamentoClassificacaoMidia(
+        telefone: string,
+        input: OrcamentoClassificacaoMidiaInput,
+    ): Promise<boolean> {
+        const state = this.states.get(telefone);
+        if (state && state.estado !== EstadoEscalonamento.BOT) {
+            return false;
+        }
+        if (!state) {
+            this.states.set(telefone, {
+                telefone,
+                estado: EstadoEscalonamento.BOT,
+                motivo: null,
+                escaladoEm: null,
+                avisoEsperaEnviadoEm: null,
+                avisoMidiaEnviadoEm: null,
+                janelaInicioEm: null,
+                janelaContador: 0,
+                bloqueadoAte: null,
+                avisoLimiteEnviadoEm: null,
+                diaLocal: null,
+                contadorDiario: 0,
+                humanoUltimaMensagemEm: null,
+                expiraEm: null,
+                atualizadoEm: input.agora,
+            });
+        }
+
+        const atual = this.orcamentoMidia.get(telefone);
+        const expirada =
+            !atual ||
+            atual.inicio.getTime() <= input.agora.getTime() - input.windowMs;
+        const proximo = expirada
+            ? { inicio: input.agora, contador: 1 }
+            : { inicio: atual.inicio, contador: atual.contador + 1 };
+        this.orcamentoMidia.set(telefone, proximo);
+        return proximo.contador <= input.maxClassificacoes;
     }
 
     async contabilizarMensagemBot(

@@ -31,11 +31,17 @@ const MockAudioQueueFullError = vi.hoisted(
 );
 
 vi.mock('./gemini.service', () => ({
+    buscarClientePorTelefoneVariantes: vi.fn(),
+    classificarMidiaComprovante: vi.fn(),
     escalarParaHumano: vi.fn(),
     obterEstadoEscalonamento: vi.fn(),
     processarMensagemWhatsapp: vi.fn(),
     sendWhatsAppText: vi.fn(),
     transcreverAudio: vi.fn(),
+}));
+
+vi.mock('../repositories/agendamento.repository', () => ({
+    reservarAvaliacaoDoDia: vi.fn(),
 }));
 
 vi.mock('../whatsapp/ycloud-media-download', () => ({

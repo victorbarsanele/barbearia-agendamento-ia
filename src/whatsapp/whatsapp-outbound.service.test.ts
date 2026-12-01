@@ -83,4 +83,24 @@ describe('sendWhatsAppText', () => {
         expect(serializedLog).not.toContain(firstId);
         expect(serializedLog).not.toContain(secondId);
     });
-});
+
+    it('não remove links do Google nem a mensagem neutra', async () => {
+        const links = [
+            'https://g.page/r/CRZXqxfM7wI-EAE/review',
+            'https://search.google.com/local/writereview?placeid=ChIJN1t_tDeuEmsRUsoyG83frY4',
+            'https://maps.app.goo.gl/AbCdEfGhIjKlMnOp9',
+        ];
+        for (const link of links) {
+            const texto = `Avalie: ${link}`;
+            await sendWhatsAppText(recipient, texto);
+            expect(mocks.sendYCloudText).toHaveBeenLastCalledWith(
+                recipient,
+                texto,
+            );
+        }
+        await sendWhatsAppText(recipient, 'Recebi seu comprovante, obrigado!');
+        expect(mocks.sendYCloudText).toHaveBeenLastCalledWith(
+            recipient,
+            'Recebi seu comprovante, obrigado!',
+        );
+    });});

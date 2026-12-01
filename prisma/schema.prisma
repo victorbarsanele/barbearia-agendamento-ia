@@ -125,6 +125,7 @@ model Agendamento {
   concluido       Boolean           @default(false)
   concluidoEm     DateTime?         @db.Timestamptz(3)
   concluidoPor    OrigemConclusaoAgendamento?
+  avaliacaoSolicitadaEm DateTime?   @db.Timestamptz(3)
   createdAt       DateTime          @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime          @updatedAt @db.Timestamptz(3)
 
@@ -321,6 +322,8 @@ model EscalonamentoWhatsApp {
   avisoLimiteEnviadoEm    DateTime?            @db.Timestamptz(3)
   diaLocal                String?
   contadorDiario          Int                  @default(0)
+  midiaJanelaInicioEm     DateTime?            @db.Timestamptz(3)
+  midiaContador           Int                  @default(0)
   humanoUltimaMensagemEm  DateTime?            @db.Timestamptz(3)
   expiraEm                DateTime?            @db.Timestamptz(3)
   atualizadoEm            DateTime             @updatedAt @db.Timestamptz(3)

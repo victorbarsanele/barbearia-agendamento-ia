@@ -10,7 +10,11 @@ import { AppError } from '../lib/app-error';
 import prisma from '../lib/prisma';
 import type { SnapshotAutoConclusao } from '../lib/auto-conclusao-events';
 import { maximoSimultaneoNoIntervalo } from '../utils/limite-encaixe';
-import { chaveDataEmBrasilia } from '../utils/dia-semana';
+import {
+    chaveDataEmBrasilia,
+    intervaloDoDiaEmBrasilia,
+} from '../utils/dia-semana';
+import { avaliarElegibilidadeAvaliacao } from '../services/comprovante-midia';
 import * as clienteRepository from './cliente.repository';
 import * as pacoteRepository from './pacote.repository';
 
@@ -23,9 +27,10 @@ type AgendamentoBase = Prisma.AgendamentoGetPayload<{
 
 export type AgendamentoComRelacoes = Omit<
     AgendamentoBase,
-    'numeroNoPacote' | 'concluidoEm' | 'concluidoPor'
+    'numeroNoPacote' | 'concluidoEm' | 'concluidoPor' | 'avaliacaoSolicitadaEm'
 > & {
     numeroNoPacote?: number | null;
+    avaliacaoSolicitadaEm?: Date | null;
     concluidoEm?: Date | null;
     concluidoPor?: OrigemConclusaoAgendamento | null;
 };
@@ -596,6 +601,63 @@ export async function listarTodos(): Promise<AgendamentoComRelacoes[]> {
             }),
         );
     } catch (error) {
+        throw error;
+    }
+}
+
+export type ResultadoReservaAvaliacao =
+    | { resultado: 'RESERVADO'; ids: string[] }
+    | { resultado: 'SEM_ELEGIVEL' | 'JA_SOLICITADO' | 'CONCORRENCIA' };
+
+class ReservaAvaliacaoDivergenteError extends Error {}
+
+// Sem reverter em falha de envio: garante no máximo um pedido por cliente/dia.
+export async function reservarAvaliacaoDoDia(
+    clienteId: string,
+    agora: Date,
+): Promise<ResultadoReservaAvaliacao> {
+    const { inicio, fimExclusivo } = intervaloDoDiaEmBrasilia(agora);
+
+    try {
+        return await prisma.$transaction(async (tx) => {
+            const candidatos = await tx.agendamento.findMany({
+                where: {
+                    clienteId,
+                    status: { not: StatusAgendamento.CANCELADO },
+                    dataHoraInicio: { gte: inicio, lt: fimExclusivo },
+                },
+                select: {
+                    id: true,
+                    dataHoraInicio: true,
+                    status: true,
+                    avaliacaoSolicitadaEm: true,
+                },
+            });
+            const elegibilidade = avaliarElegibilidadeAvaliacao(
+                candidatos,
+                agora,
+            );
+            if (elegibilidade.resultado !== 'ELEGIVEL') {
+                return { resultado: elegibilidade.resultado };
+            }
+
+            const reservados = await tx.agendamento.updateMany({
+                where: {
+                    id: { in: elegibilidade.ids },
+                    avaliacaoSolicitadaEm: null,
+                },
+                data: { avaliacaoSolicitadaEm: agora },
+            });
+            if (reservados.count !== elegibilidade.ids.length) {
+                throw new ReservaAvaliacaoDivergenteError();
+            }
+
+            return { resultado: 'RESERVADO', ids: elegibilidade.ids };
+        });
+    } catch (error) {
+        if (error instanceof ReservaAvaliacaoDivergenteError) {
+            return { resultado: 'CONCORRENCIA' };
+        }
         throw error;
     }
 }
