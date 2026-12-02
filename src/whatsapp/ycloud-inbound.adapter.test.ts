@@ -183,6 +183,102 @@ describe('YCloud inbound adapter', () => {
         });
     });
 
+    it.each([
+        ['button_reply', 'button_reply', 'button', 'reply-button-1'],
+        ['list_reply', 'list_reply', 'list', 'reply-row-1'],
+    ] as const)(
+        'parses interactive %s replies without interpreting their IDs',
+        (_name, subtype, replyType, replyId) => {
+            expect(
+                parseYCloudWebhookEvent({
+                    type: 'whatsapp.inbound_message.received',
+                    whatsappInboundMessage: {
+                        wamid: 'interactive-reply-1',
+                        from: '5511999999999',
+                        type: 'interactive',
+                        interactive: {
+                            type: subtype,
+                            [subtype]: { id: replyId, title: 'Escolha' },
+                        },
+                    },
+                }),
+            ).toMatchObject({
+                kind: 'message',
+                message: {
+                    kind: 'interactive_reply',
+                    rawType: 'interactive',
+                    interactiveReply: {
+                        replyType,
+                        replyId,
+                        replyTitle: 'Escolha',
+                    },
+                },
+            });
+        },
+    );
+
+    it.each(['', '   ', 'x'.repeat(201)])(
+        'keeps interactive replies with invalid IDs unknown (%s)',
+        (replyId) => {
+            const result = parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'interactive-reply-invalid',
+                    from: '5511999999999',
+                    type: 'interactive',
+                    interactive: {
+                        type: 'list_reply',
+                        list_reply: { id: replyId, title: 'Escolha' },
+                    },
+                },
+            });
+
+            expect(result).toMatchObject({
+                kind: 'message',
+                message: { kind: 'unknown', rawType: 'interactive' },
+            });
+        },
+    );
+
+    it('accepts a reply ID at the shared 200-character limit', () => {
+        const replyId = 'x'.repeat(200);
+        expect(
+            parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'interactive-reply-limit',
+                    from: '5511999999999',
+                    type: 'interactive',
+                    interactive: {
+                        type: 'button_reply',
+                        button_reply: { id: replyId, title: 'Escolha' },
+                    },
+                },
+            }),
+        ).toMatchObject({
+            message: {
+                kind: 'interactive_reply',
+                interactiveReply: { replyId },
+            },
+        });
+    });
+
+    it('keeps unsupported interactive replies unknown', () => {
+        expect(
+            parseYCloudWebhookEvent({
+                type: 'whatsapp.inbound_message.received',
+                whatsappInboundMessage: {
+                    wamid: 'interactive-flow-reply',
+                    from: '5511999999999',
+                    type: 'interactive',
+                    interactive: { type: 'nfm_reply', nfm_reply: {} },
+                },
+            }),
+        ).toMatchObject({
+            message: { kind: 'unknown', rawType: 'interactive' },
+        });
+    });
+
     it('tolerates document without link, filename or caption and ignores invalid field types', () => {
         expect(
             parseYCloudWebhookEvent({

@@ -43,6 +43,18 @@ import { normalizarTelefone } from '../utils/telefone';
 import { ehConfirmacaoInequivoca } from '../utils/confirmacao-cliente';
 import { TIME_ZONE } from './horario-funcionamento';
 import { parseWhatsAppRateLimitConfig } from '../whatsapp/whatsapp-rate-limit-config';
+import {
+    getWhatsAppInteractiveMenuText,
+    interactiveAtivoPara,
+    type WhatsAppInteractiveDecision,
+} from '../whatsapp/config';
+import * as servicoRepository from '../repositories/servico.repository';
+import { sendWhatsAppInteractive } from '../whatsapp/whatsapp-outbound.service';
+import {
+    decodeInteractiveAction,
+    encodeInteractiveAction,
+} from '../whatsapp/interactive-ids';
+import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
 import type { GeminiUsageContext } from './gemini-usage';
 
 const MAX_MESSAGE_LENGTH = 500;
@@ -55,6 +67,17 @@ const AUDIO_FAILURE_NOTICE =
     'Não consegui entender seu áudio. Pode me enviar sua dúvida por texto?';
 const DEFAULT_MEDIA_NOTICE_COOLDOWN_MS = 10 * 60 * 1000;
 const AUDIO_MAX_FAILURE_REASON = 'texto_longo_demais' as const;
+const INTERACTIVE_MENU_COOLDOWN_MS = 5 * 60_000;
+const INTERACTIVE_MENU_BODY = 'Escolha o serviço desejado:';
+const INTERACTIVE_OTHER_SERVICE_TEXT =
+    'Escreva qual serviço você deseja, e eu verifico para você.';
+const INTERACTIVE_UNAVAILABLE_TEXT =
+    "Essa opção não está mais disponível. Escreva o que você precisa ou mande 'oi' para ver o menu.";
+const NO_SERVICES_TEXT =
+    'No momento não há serviços disponíveis. Escreva o que você precisa para continuar.';
+const SERVICE_NOT_AVAILABLE_TEXT =
+    'Esse serviço não está mais disponível. Escolha outro serviço:';
+const INTERACTIVE_MENU_SENT_AT = new Map<string, number>();
 type AudioFailureReason =
     | 'invalid_url'
     | 'http_error'
@@ -127,6 +150,210 @@ function getMediaNoticeCooldownMs(): number {
     return Number.isFinite(configured) && configured >= 0
         ? configured
         : DEFAULT_MEDIA_NOTICE_COOLDOWN_MS;
+}
+
+function truncarCaracteres(value: string, maxLength: number): string {
+    return Array.from(value).slice(0, maxLength).join('');
+}
+
+function montarTituloBotaoHumano(): string {
+    const identidade = carregarIdentidadeBarbeiro();
+    const aliasesConfigurados = (process.env.BARBER_ALIASES ?? '')
+        .split(',')
+        .map((alias) => alias.trim())
+        .filter(Boolean);
+    const nomes = identidade
+        ? [identidade.nome, ...aliasesConfigurados, ...identidade.nomesAceitos]
+        : aliasesConfigurados.length > 0
+          ? aliasesConfigurados
+          : ['Léo'];
+    const nome = nomes.find(
+        (candidate) => Array.from(`Falar com o ${candidate}`).length <= 20,
+    );
+    return nome ? `Falar com o ${nome}` : 'Falar com o barbeiro';
+}
+
+function menuInicial(): {
+    type: 'buttons';
+    body: string;
+    buttons: Array<{ id: string; title: string }>;
+} {
+    return {
+        type: 'buttons',
+        body: getWhatsAppInteractiveMenuText(),
+        buttons: [
+            {
+                id: encodeInteractiveAction({
+                    type: 'menu',
+                    action: 'agendar',
+                }),
+                title: 'Agendar',
+            },
+            {
+                id: encodeInteractiveAction({ type: 'menu', action: 'meus' }),
+                title: 'Meus horários',
+            },
+            {
+                id: encodeInteractiveAction({
+                    type: 'menu',
+                    action: 'humano',
+                }),
+                title: montarTituloBotaoHumano(),
+            },
+        ],
+    };
+}
+
+function menuEnviadoRecentemente(phone: string, agora: number): boolean {
+    for (const [cachedPhone, sentAt] of INTERACTIVE_MENU_SENT_AT) {
+        if (agora - sentAt >= INTERACTIVE_MENU_COOLDOWN_MS) {
+            INTERACTIVE_MENU_SENT_AT.delete(cachedPhone);
+        }
+    }
+
+    const enviadoEm = INTERACTIVE_MENU_SENT_AT.get(phone);
+    if (enviadoEm === undefined) {
+        return false;
+    }
+    if (agora - enviadoEm < INTERACTIVE_MENU_COOLDOWN_MS) {
+        return true;
+    }
+    INTERACTIVE_MENU_SENT_AT.delete(phone);
+    return false;
+}
+
+async function enviarListaServicos(
+    phone: string,
+    aviso?: string,
+): Promise<void> {
+    const servicos = await servicoRepository.listarTodos();
+    if (servicos.length === 0) {
+        await sendWhatsAppText(phone, aviso ?? NO_SERVICES_TEXT);
+        return;
+    }
+
+    const incluirOutro = servicos.length > 10;
+    const servicosVisiveis = servicos.slice(0, incluirOutro ? 9 : 10);
+    const rows = servicosVisiveis.map((servico) => {
+        const preco =
+            servico.preco === null
+                ? 'a consultar'
+                : new Intl.NumberFormat('pt-BR', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                  }).format(Number(servico.preco));
+        const description = truncarCaracteres(
+            `R$ ${preco} · ${servico.duracaoMinutos} min`,
+            72,
+        );
+        return {
+            id: encodeInteractiveAction({
+                type: 'service',
+                serviceId: servico.id,
+            }),
+            title: truncarCaracteres(servico.nome, 24),
+            description,
+        };
+    });
+
+    if (incluirOutro) {
+        rows.push({
+            id: encodeInteractiveAction({ type: 'menu', action: 'outro' }),
+            title: 'Outro serviço',
+            description: 'Escreva qual serviço você procura',
+        });
+    }
+
+    await sendWhatsAppInteractive(phone, {
+        type: 'list',
+        body: aviso ?? INTERACTIVE_MENU_BODY,
+        buttonLabel: 'Ver serviços',
+        sectionTitle: 'Serviços',
+        rows,
+    });
+}
+
+async function processarRespostaInterativa(
+    phone: string,
+    message: IncomingWhatsAppMessage,
+    usageContext: GeminiUsageContext,
+): Promise<void> {
+    const reply = message.interactiveReply;
+    const action = decodeInteractiveAction(reply?.replyId);
+    if (!action) {
+        console.info('[WEBHOOK] interactive_reply_opcao_invalida', {
+            tipo: reply?.replyType ?? 'unknown',
+            quantidade: 1,
+        });
+        await sendWhatsAppText(phone, INTERACTIVE_UNAVAILABLE_TEXT);
+        return;
+    }
+
+    if (action.type === 'service') {
+        const servico = await servicoRepository.buscarPorId(action.serviceId);
+        if (!servico) {
+            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+            return;
+        }
+        await processarTextoDeCliente(
+            phone,
+            `Quero agendar: ${servico.nome}`,
+            message.messageId,
+            usageContext,
+            true,
+        );
+        return;
+    }
+
+    switch (action.action) {
+        case 'agendar':
+            await enviarListaServicos(phone);
+            return;
+        case 'meus':
+            await processarTextoDeCliente(
+                phone,
+                'Quero ver meus horários agendados',
+                message.messageId,
+                usageContext,
+                true,
+            );
+            return;
+        case 'humano':
+            console.info('[WEBHOOK] Pedido de atendimento humano escalonado', {
+                origem: 'prefiltro',
+            });
+            await escalarParaHumano(phone, 'palavra_chave');
+            return;
+        case 'outro':
+            await sendWhatsAppText(phone, INTERACTIVE_OTHER_SERVICE_TEXT);
+            return;
+    }
+}
+
+async function talvezEnviarMenuInicial(
+    phone: string,
+    text: string,
+): Promise<boolean> {
+    if (
+        !detectarSaudacaoPura(text, carregarIdentidadeBarbeiro()) ||
+        !interactiveAtivoPara(phone).ativo
+    ) {
+        return false;
+    }
+
+    const agora = Date.now();
+    if (menuEnviadoRecentemente(phone, agora)) {
+        return false;
+    }
+    if (
+        await getPendingAgendamentoRepository().obterValido(phone, new Date())
+    ) {
+        return false;
+    }
+
+    await sendWhatsAppInteractive(phone, menuInicial());
+    INTERACTIVE_MENU_SENT_AT.set(phone, Date.now());
+    return true;
 }
 
 let audioLimiter: AudioLimiter | null = null;
@@ -601,8 +828,17 @@ async function processarTextoDeCliente(
 
 async function processarMensagemRecebidaInterno(
     message: IncomingWhatsAppMessage,
+    suppliedInteractiveDecision?: WhatsAppInteractiveDecision,
 ): Promise<void> {
     const { phone, text } = message;
+    const isInteractiveReply = message.kind === 'interactive_reply';
+    const interactiveDecision = isInteractiveReply
+        ? (suppliedInteractiveDecision ?? interactiveAtivoPara(phone ?? ''))
+        : null;
+
+    if (isInteractiveReply && !interactiveDecision?.ativo) {
+        return;
+    }
 
     if (
         !phone ||
@@ -680,10 +916,6 @@ async function processarMensagemRecebidaInterno(
             return;
         }
 
-        if (!text) {
-            return;
-        }
-
         const estado = await obterEstadoEscalonamento(phone);
         if (
             estado?.estado === EstadoEscalonamento.ESCALADO ||
@@ -695,7 +927,11 @@ async function processarMensagemRecebidaInterno(
             return;
         }
 
-        if (detectarPedidoHumano(text, carregarIdentidadeBarbeiro())) {
+        if (
+            !isInteractiveReply &&
+            text &&
+            detectarPedidoHumano(text, carregarIdentidadeBarbeiro())
+        ) {
             console.info('[WEBHOOK] Pedido de atendimento humano escalonado', {
                 origem: 'prefiltro',
             });
@@ -789,13 +1025,38 @@ async function processarMensagemRecebidaInterno(
             return;
         }
 
+        if (
+            !isInteractiveReply &&
+            message.kind === 'text' &&
+            text &&
+            (await talvezEnviarMenuInicial(phone, text))
+        ) {
+            return;
+        }
+
         if (rateLimitDecision.resultado === 'NAO_APLICAVEL') {
+            if (isInteractiveReply) {
+                await processarRespostaInterativa(phone, message, usageContext);
+                return;
+            }
+            if (!text) {
+                return;
+            }
             await processarTextoDeCliente(
                 phone,
                 text,
                 message.messageId,
                 usageContext,
             );
+            return;
+        }
+
+        if (isInteractiveReply) {
+            await processarRespostaInterativa(phone, message, usageContext);
+            return;
+        }
+
+        if (!text) {
             return;
         }
 
@@ -829,14 +1090,18 @@ async function processarMensagemRecebidaInterno(
 
 export function processarMensagemRecebida(
     message: IncomingWhatsAppMessage,
+    interactiveDecision?: WhatsAppInteractiveDecision,
 ): Promise<void> {
     if (!message.phone) {
-        return processarMensagemRecebidaInterno(message);
+        return processarMensagemRecebidaInterno(message, interactiveDecision);
     }
 
     return runExclusive(message.phone, async () => {
         try {
-            await processarMensagemRecebidaInterno(message);
+            await processarMensagemRecebidaInterno(
+                message,
+                interactiveDecision,
+            );
         } catch {
             console.error('[WEBHOOK] Falha no processamento assíncrono.');
         }
