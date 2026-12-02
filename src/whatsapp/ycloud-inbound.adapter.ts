@@ -17,6 +17,7 @@ const YCLOUD_NON_TEXT_TYPES = [
     'contacts',
     'contact',
 ] as const;
+const MAX_INTERACTIVE_REPLY_ID_LENGTH = 200;
 
 export type YCloudWebhookEvent =
     | { kind: 'message'; message: IncomingWhatsAppMessage }
@@ -218,6 +219,25 @@ export function parseYCloudWebhookEvent(body: unknown): YCloudWebhookEvent {
     const textRecord = asRecord(payload.text);
     const buttonRecord =
         messageType === 'button' ? asRecord(payload.button) : null;
+    const interactiveRecord =
+        messageType === 'interactive' ? asRecord(payload.interactive) : null;
+    const interactiveType = stringField(interactiveRecord, 'type');
+    const interactiveReplyType =
+        interactiveType === 'button_reply'
+            ? 'button'
+            : interactiveType === 'list_reply'
+              ? 'list'
+              : null;
+    const interactiveReplyRecord = interactiveReplyType
+        ? asRecord(interactiveRecord?.[`${interactiveType}`])
+        : null;
+    const interactiveReplyId = stringField(interactiveReplyRecord, 'id');
+    const interactiveReplyTitle = stringField(interactiveReplyRecord, 'title');
+    const validInteractiveReplyId = Boolean(
+        interactiveReplyId?.trim() &&
+        Array.from(interactiveReplyId).length <=
+            MAX_INTERACTIVE_REPLY_ID_LENGTH,
+    );
     const contextRecord = asRecord(payload.context);
     const buttonPayload = stringField(buttonRecord, 'payload');
     const buttonText = stringField(buttonRecord, 'text');
@@ -233,12 +253,16 @@ export function parseYCloudWebhookEvent(body: unknown): YCloudWebhookEvent {
               ? buttonAction === null
                   ? 'unknown'
                   : 'button_reply'
-              : messageType !== null &&
-                  YCLOUD_NON_TEXT_TYPES.includes(
-                      messageType as (typeof YCLOUD_NON_TEXT_TYPES)[number],
-                  )
-                ? 'non_text'
-                : 'unknown';
+              : messageType === 'interactive'
+                ? interactiveReplyType && validInteractiveReplyId
+                    ? 'interactive_reply'
+                    : 'unknown'
+                : messageType !== null &&
+                    YCLOUD_NON_TEXT_TYPES.includes(
+                        messageType as (typeof YCLOUD_NON_TEXT_TYPES)[number],
+                    )
+                  ? 'non_text'
+                  : 'unknown';
     const unsupportedRecord = asRecord(payload.unsupported);
     const rawSubtype =
         messageType === 'unsupported'
@@ -276,6 +300,14 @@ export function parseYCloudWebhookEvent(body: unknown): YCloudWebhookEvent {
                           text: buttonText,
                           contextId: stringField(contextRecord, 'id'),
                           action: buttonAction,
+                      }
+                    : null,
+            interactiveReply:
+                kind === 'interactive_reply' && interactiveReplyType
+                    ? {
+                          replyType: interactiveReplyType,
+                          replyId: interactiveReplyId!,
+                          replyTitle: interactiveReplyTitle,
                       }
                     : null,
             media,

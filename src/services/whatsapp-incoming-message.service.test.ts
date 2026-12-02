@@ -20,6 +20,11 @@ import {
 import { downloadYCloudMedia } from '../whatsapp/ycloud-media-download';
 
 const limiterAcquire = vi.hoisted(() => vi.fn());
+const interactiveMocks = vi.hoisted(() => ({
+    send: vi.fn(),
+    listarServicos: vi.fn(),
+    buscarServico: vi.fn(),
+}));
 const MockAudioQueueFullError = vi.hoisted(
     () =>
         class extends Error {
@@ -44,6 +49,15 @@ vi.mock('../repositories/agendamento.repository', () => ({
     reservarAvaliacaoDoDia: vi.fn(),
 }));
 
+vi.mock('../repositories/servico.repository', () => ({
+    buscarPorId: interactiveMocks.buscarServico,
+    listarTodos: interactiveMocks.listarServicos,
+}));
+
+vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
+    sendWhatsAppInteractive: interactiveMocks.send,
+}));
+
 vi.mock('../whatsapp/ycloud-media-download', () => ({
     AUDIO_TRANSCRIPTION_MIME_TYPES: new Set(['audio/ogg']),
     compareAudioSha256: vi.fn().mockReturnValue(null),
@@ -60,6 +74,38 @@ vi.mock('../whatsapp/audio-limiter', () => ({
 
 const phone = '5511999999999';
 let pendingRepository: InMemoryPendingAgendamentoRepository;
+let escalationRepository: InMemoryEscalationStateRepository;
+
+function criarReplyInterativo(
+    replyId: string,
+    replyTitle = 'Título diferente',
+    phoneValue = phone,
+): IncomingWhatsAppMessage {
+    return {
+        ...criarMensagem(''),
+        provider: 'ycloud',
+        phone: phoneValue,
+        kind: 'interactive_reply',
+        rawType: 'interactive',
+        interactiveReply: {
+            replyType: 'button',
+            replyId,
+            replyTitle,
+        },
+    };
+}
+
+function criarServico(
+    overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+    return {
+        id: 'c123456789012345678901234',
+        nome: 'Corte clássico',
+        duracaoMinutos: 30,
+        preco: 45,
+        ...overrides,
+    };
+}
 
 function makeRateLimitDecision(
     resultado: IncomingMessageRateLimitDecision['resultado'],
@@ -109,10 +155,15 @@ function criarAudio(): IncomingWhatsAppMessage {
 beforeEach(() => {
     vi.clearAllMocks();
     vi.stubEnv('BARBER_PHONE', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
     vi.mocked(escalarParaHumano).mockResolvedValue();
     vi.mocked(obterEstadoEscalonamento).mockResolvedValue(null);
     vi.mocked(processarMensagemWhatsapp).mockResolvedValue();
     vi.mocked(sendWhatsAppText).mockResolvedValue();
+    interactiveMocks.send.mockResolvedValue(undefined);
+    interactiveMocks.listarServicos.mockResolvedValue([]);
+    interactiveMocks.buscarServico.mockResolvedValue(null);
     vi.mocked(transcreverAudio).mockResolvedValue({
         ok: true,
         text: 'transcrição',
@@ -123,16 +174,360 @@ beforeEach(() => {
         contentType: 'audio/ogg',
     });
     limiterAcquire.mockResolvedValue(() => {});
-    setEscalationStateRepository(new InMemoryEscalationStateRepository());
+    escalationRepository = new InMemoryEscalationStateRepository();
+    setEscalationStateRepository(escalationRepository);
     pendingRepository = new InMemoryPendingAgendamentoRepository();
     setPendingAgendamentoRepository(pendingRepository);
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
 });
 
 describe('processarMensagemRecebida', () => {
+    it('checks state then discards an enabled interactive reply without business processing or rate counting', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.mocked(obterEstadoEscalonamento).mockResolvedValue({
+            estado: 'HUMANO_ATIVO',
+        } as never);
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
+        const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+
+        await processarMensagemRecebida({
+            ...criarMensagem(''),
+            provider: 'ycloud',
+            kind: 'interactive_reply',
+            rawType: 'interactive',
+            interactiveReply: {
+                replyType: 'button',
+                replyId: 'private-reply-id',
+                replyTitle: 'Private title',
+            },
+        });
+
+        expect(obterEstadoEscalonamento).toHaveBeenCalledWith(phone);
+        expect(countMessages).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(debug).toHaveBeenCalledWith(
+            `[WEBHOOK] Mensagem ignorada durante escalonamento | numero: ${'*'.repeat(phone.length - 4)}${phone.slice(-4)}`,
+        );
+        expect(JSON.stringify(debug.mock.calls)).not.toContain(
+            'private-reply-id',
+        );
+        expect(JSON.stringify(debug.mock.calls)).not.toContain('Private title');
+        debug.mockRestore();
+    });
+
+    it('sends the three-button menu for a pure greeting in BOT state', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('BARBER_NAME', 'Leonardo Almeida');
+        vi.stubEnv('BARBER_ALIASES', 'Leo');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MENU_TEXT', 'Olá! Como posso ajudar?');
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
+
+        await processarMensagemRecebida(criarMensagem('bom dia'));
+
+        expect(interactiveMocks.send).toHaveBeenCalledWith(phone, {
+            type: 'buttons',
+            body: 'Olá! Como posso ajudar?',
+            buttons: [
+                { id: 'menu:agendar', title: 'Agendar' },
+                { id: 'menu:meus', title: 'Meus horários' },
+                { id: 'menu:humano', title: 'Falar com o Leo' },
+            ],
+        });
+        expect(countMessages).toHaveBeenCalledOnce();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('routes a greeting from outside the interactive allowlist to Gemini', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '5511888888888');
+
+        await processarMensagemRecebida(criarMensagem('bom dia'));
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
+            phone,
+            'bom dia',
+            'message-1',
+            expect.objectContaining({ origem: 'texto' }),
+        );
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('discards an interactive reply from outside the allowlist before counting it', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '5511888888888');
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:agendar'));
+
+        expect(countMessages).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('dispatches menu:agendar to the shared visible catalog', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        interactiveMocks.listarServicos.mockResolvedValue([
+            criarServico(),
+        ] as never);
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:agendar'));
+
+        expect(interactiveMocks.listarServicos).toHaveBeenCalledOnce();
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                type: 'list',
+                body: 'Escolha o serviço desejado:',
+                rows: [
+                    {
+                        id: 'svc:c123456789012345678901234',
+                        title: 'Corte clássico',
+                        description: 'R$ 45,00 · 30 min',
+                    },
+                ],
+            }),
+        );
+        expect(countMessages).toHaveBeenCalledOnce();
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it('dispatches service IDs using the catalog name, never the reply title', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const service = criarServico({ nome: 'Barba premium' });
+        interactiveMocks.buscarServico.mockResolvedValue(service as never);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(
+                'svc:c123456789012345678901234',
+                'Quero outro serviço',
+            ),
+        );
+
+        expect(interactiveMocks.buscarServico).toHaveBeenCalledWith(
+            'c123456789012345678901234',
+        );
+        expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
+            phone,
+            'Quero agendar: Barba premium',
+            'message-1',
+            expect.objectContaining({ origem: 'texto' }),
+        );
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('delegates menu:meus to the existing Gemini consultation path', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:meus'));
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
+            phone,
+            'Quero ver meus horários agendados',
+            'message-1',
+            expect.objectContaining({ origem: 'texto' }),
+        );
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('reuses the established human escalation path for menu:humano', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:humano'));
+
+        expect(escalarParaHumano).toHaveBeenCalledWith(phone, 'palavra_chave');
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it('asks the customer to type the service for menu:outro', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:outro'));
+
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            'Escreva qual serviço você deseja, e eu verifico para você.',
+        );
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('sends one safe fallback for invalid action IDs without logging their value', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('other:private-action'),
+        );
+
+        expect(sendWhatsAppText).toHaveBeenCalledOnce();
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            "Essa opção não está mais disponível. Escreva o que você precisa ou mande 'oi' para ver o menu.",
+        );
+        expect(JSON.stringify(info.mock.calls)).not.toContain(
+            'other:private-action',
+        );
+        expect(info).toHaveBeenCalledWith(
+            '[WEBHOOK] interactive_reply_opcao_invalida',
+            { tipo: 'button', quantidade: 1 },
+        );
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        info.mockRestore();
+    });
+
+    it('revalidates a removed service and combines the warning with its refreshed list', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        interactiveMocks.listarServicos.mockResolvedValue([
+            criarServico(),
+        ] as never);
+        interactiveMocks.buscarServico.mockResolvedValue(null);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('svc:c123456789012345678901234'),
+        );
+
+        expect(interactiveMocks.send).toHaveBeenCalledOnce();
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                type: 'list',
+                body: 'Esse serviço não está mais disponível. Escolha outro serviço:',
+                rows: [expect.objectContaining({ title: 'Corte clássico' })],
+            }),
+        );
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it('shows nine services and one free-text row when the catalog exceeds ten', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        interactiveMocks.listarServicos.mockResolvedValue(
+            Array.from({ length: 11 }, (_, index) =>
+                criarServico({
+                    id: `c${String(index).padStart(24, '0')}`,
+                    nome: `Serviço ${index} com nome muito comprido`,
+                }),
+            ) as never,
+        );
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:agendar'));
+
+        const [, menu] = interactiveMocks.send.mock.calls[0]!;
+        expect(menu.type).toBe('list');
+        expect(menu.rows).toHaveLength(10);
+        expect(menu.rows[9]).toEqual({
+            id: 'menu:outro',
+            title: 'Outro serviço',
+            description: 'Escreva qual serviço você procura',
+        });
+        expect(
+            menu.rows.every(
+                (row: { title: string }) => Array.from(row.title).length <= 24,
+            ),
+        ).toBe(true);
+    });
+
+    it.each(['ESCALADO', 'HUMANO_ATIVO'] as const)(
+        'silences interactive replies in %s without counting or replying',
+        async (estado) => {
+            vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+            vi.mocked(obterEstadoEscalonamento).mockResolvedValue({
+                estado,
+            } as never);
+            const countMessages = vi.spyOn(
+                escalationRepository,
+                'contabilizarMensagemBot',
+            );
+
+            await processarMensagemRecebida(
+                criarReplyInterativo('menu:agendar'),
+            );
+
+            expect(countMessages).not.toHaveBeenCalled();
+            expect(sendWhatsAppText).not.toHaveBeenCalled();
+            expect(interactiveMocks.send).not.toHaveBeenCalled();
+            expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        },
+    );
+
+    it('counts enabled interactive replies using the existing rate limiter', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:outro'));
+
+        expect(countMessages).toHaveBeenCalledOnce();
+        expect(sendWhatsAppText).toHaveBeenCalledOnce();
+    });
+
+    it('sends a pure-greeting menu only once per five minutes and then allows it again', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-01T12:00:00.000Z'));
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const greeting = {
+            ...criarMensagem('oi'),
+            phone: '5511888777666',
+        };
+
+        await processarMensagemRecebida(greeting);
+        await processarMensagemRecebida(greeting);
+        expect(interactiveMocks.send).toHaveBeenCalledOnce();
+
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await processarMensagemRecebida(greeting);
+        expect(interactiveMocks.send).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not send the greeting menu with a pending draft or when the flag is off', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        await pendingRepository.salvar({
+            telefoneSessao: '5511888000001',
+            nomeCliente: 'Cliente',
+            telefoneCliente: '5511888000001',
+            servicoId: 'servico-1',
+            dataHoraInicio: new Date(Date.now() + 60 * 60_000),
+            mensagemCriacaoId: 'draft-message',
+            expiraEm: new Date(Date.now() + 60 * 60_000),
+        });
+
+        await processarMensagemRecebida({
+            ...criarMensagem('oi'),
+            phone: '5511888000001',
+        });
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+
+        vi.clearAllMocks();
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
+        await processarMensagemRecebida(criarMensagem('oi'));
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+    });
+
     it('ignores punctuation and invisible-only text without a pending draft', async () => {
         const infoLog = vi.spyOn(console, 'info').mockImplementation(() => {});
 

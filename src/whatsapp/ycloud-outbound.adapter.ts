@@ -1,5 +1,6 @@
 import { normalizarTelefone } from '../utils/telefone';
 import { getYCloudFromNumber } from './config';
+import type { WhatsAppInteractiveMessage } from './types';
 import { REATIVACAO_TEMPLATE_IDIOMA } from './ycloud-reativacao';
 
 const YCLOUD_API_URL =
@@ -101,6 +102,7 @@ async function readJsonResponse(response: Response): Promise<unknown> {
 async function sendYCloudMessage(
     recipient: string,
     message: Record<string, unknown>,
+    interactiveLog?: { type: 'buttons' | 'list'; itemCount: number },
 ): Promise<YCloudProviderResponse> {
     const apiKey = process.env.YCLOUD_API_KEY;
     if (!apiKey) {
@@ -174,9 +176,22 @@ async function sendYCloudMessage(
             throw new Error(`Falha no envio YCloud: ${details}.`);
         }
 
-        console.info(
-            `[YCLOUD] Envio aceito | id: ${safeLogValue(providerResponse.id)} | status: ${safeLogValue(providerResponse.status)}`,
-        );
+        if (interactiveLog) {
+            const status = providerResponse.status?.toLowerCase();
+            console.info('[YCLOUD] Mensagem interativa aceita', {
+                tipo: interactiveLog.type,
+                quantidade: interactiveLog.itemCount,
+                status:
+                    status &&
+                    ['accepted', 'sent', 'delivered', 'read'].includes(status)
+                        ? status
+                        : 'unknown',
+            });
+        } else {
+            console.info(
+                `[YCLOUD] Envio aceito | id: ${safeLogValue(providerResponse.id)} | status: ${safeLogValue(providerResponse.status)}`,
+            );
+        }
         return providerResponse;
     } catch (error) {
         if (
@@ -199,6 +214,51 @@ export function sendYCloudText(recipient: string, text: string): Promise<void> {
         type: 'text',
         text: { body: text, preview_url: false },
     }).then(() => undefined);
+}
+
+export function sendYCloudInteractive(
+    recipient: string,
+    message: WhatsAppInteractiveMessage,
+): Promise<void> {
+    const interactive =
+        message.type === 'buttons'
+            ? {
+                  type: 'button',
+                  body: { text: message.body },
+                  action: {
+                      buttons: message.buttons.map(({ id, title }) => ({
+                          type: 'reply',
+                          reply: { id, title },
+                      })),
+                  },
+              }
+            : {
+                  type: 'list',
+                  body: { text: message.body },
+                  action: {
+                      button: message.buttonLabel,
+                      sections: [
+                          {
+                              ...(message.sectionTitle
+                                  ? { title: message.sectionTitle }
+                                  : {}),
+                              rows: message.rows,
+                          },
+                      ],
+                  },
+              };
+
+    return sendYCloudMessage(
+        recipient,
+        { type: 'interactive', interactive },
+        {
+            type: message.type,
+            itemCount:
+                message.type === 'buttons'
+                    ? message.buttons.length
+                    : message.rows.length,
+        },
+    ).then(() => undefined);
 }
 
 export async function sendYCloudTemplate(

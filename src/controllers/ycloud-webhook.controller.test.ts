@@ -129,10 +129,32 @@ function buttonBody(
     };
 }
 
+function interactiveReplyBody(
+    replyType: 'button' | 'list',
+    replyId = 'interactive-reply-id',
+    wamid = 'interactive-reply-wamid',
+    from = '+5511999999999',
+) {
+    const subtype = `${replyType}_reply`;
+    return {
+        type: 'whatsapp.inbound_message.received',
+        whatsappInboundMessage: {
+            wamid,
+            from,
+            type: 'interactive',
+            interactive: {
+                type: subtype,
+                [subtype]: { id: replyId, title: 'Escolha' },
+            },
+        },
+    };
+}
+
 beforeEach(() => {
     vi.stubEnv('YCLOUD_WEBHOOK_SECRET', webhookSecret);
     vi.stubEnv('WHATSAPP_PROVIDER', 'ycloud');
     vi.stubEnv('WHATSAPP_ALLOWLIST', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
     vi.clearAllMocks();
     registerMock.mockResolvedValue(true);
     processedMock.mockResolvedValue(false);
@@ -419,6 +441,89 @@ describe('YCloud webhook controller', () => {
             },
         );
         log.mockRestore();
+    });
+
+    it('keeps interactive replies ignored when the feature flag is off', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const reply = makeReply();
+
+        await receberYCloudWebhook(
+            makeRequest(interactiveReplyBody('button')),
+            reply,
+        );
+
+        expect(reply.status).toHaveBeenCalledWith(200);
+        expect(registerMock).not.toHaveBeenCalled();
+        expect(processMock).not.toHaveBeenCalled();
+        expect(info).toHaveBeenCalledWith(
+            '[YCLOUD WEBHOOK] Tipo de mensagem ignorado',
+            {
+                provider: 'ycloud',
+                rawType: 'interactive',
+                motivo: 'tipo_ignorado',
+            },
+        );
+        info.mockRestore();
+    });
+
+    it('does not deduplicate or forward replies outside the interactive allowlist', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '5511888888888');
+        const reply = makeReply();
+
+        await receberYCloudWebhook(
+            makeRequest(interactiveReplyBody('button')),
+            reply,
+        );
+
+        expect(reply.status).toHaveBeenCalledWith(200);
+        expect(registerMock).not.toHaveBeenCalled();
+        expect(processMock).not.toHaveBeenCalled();
+    });
+
+    it('deduplicates enabled interactive replies and dispatches only to the no-handler path', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const reply = makeReply();
+
+        await receberYCloudWebhook(
+            makeRequest(interactiveReplyBody('list', 'row-id', 'reply-wamid')),
+            reply,
+        );
+
+        expect(ignoredMock).toHaveBeenCalledWith('5511999999999');
+        expect(registerMock).toHaveBeenCalledWith('ycloud', 'reply-wamid');
+        expect(processMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                kind: 'interactive_reply',
+                interactiveReply: {
+                    replyType: 'list',
+                    replyId: 'row-id',
+                    replyTitle: 'Escolha',
+                },
+            }),
+            { ativo: true, motivo: 'todos' },
+        );
+        expect(sendTextMock).not.toHaveBeenCalled();
+        expect(optOutMock).not.toHaveBeenCalled();
+        expect(reply.status).toHaveBeenCalledWith(200);
+    });
+
+    it('does not dispatch duplicate enabled interactive replies', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        registerMock.mockResolvedValueOnce(false);
+        const reply = makeReply();
+
+        await receberYCloudWebhook(
+            makeRequest(interactiveReplyBody('button')),
+            reply,
+        );
+
+        expect(registerMock).toHaveBeenCalledWith(
+            'ycloud',
+            'interactive-reply-wamid',
+        );
+        expect(processMock).not.toHaveBeenCalled();
     });
 
     it('não registra log de tipo desconhecido fora da allowlist', async () => {

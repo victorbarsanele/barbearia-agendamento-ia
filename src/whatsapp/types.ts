@@ -2,7 +2,32 @@ export type IncomingWhatsAppMessageKind =
     | 'text'
     | 'non_text'
     | 'button_reply'
+    | 'interactive_reply'
     | 'unknown';
+
+export type WhatsAppInteractiveReplyType = 'button' | 'list';
+
+export interface IncomingWhatsAppInteractiveReply {
+    replyType: WhatsAppInteractiveReplyType;
+    replyId: string;
+    replyTitle: string | null;
+}
+
+export interface InteractiveButtons {
+    type: 'buttons';
+    body: string;
+    buttons: Array<{ id: string; title: string }>;
+}
+
+export interface InteractiveList {
+    type: 'list';
+    body: string;
+    buttonLabel: string;
+    rows: Array<{ id: string; title: string; description?: string }>;
+    sectionTitle?: string;
+}
+
+export type WhatsAppInteractiveMessage = InteractiveButtons | InteractiveList;
 
 export type ReativacaoButtonAction = 'agendar' | 'optout';
 
@@ -38,6 +63,7 @@ export interface IncomingWhatsAppMessage {
     rawSubtype: string | null;
     text: string | null;
     buttonReply?: IncomingWhatsAppButtonReply | null;
+    interactiveReply?: IncomingWhatsAppInteractiveReply | null;
     media?: IncomingWhatsAppMessageMedia | null;
     isGroup: boolean;
     isFromMe: boolean;

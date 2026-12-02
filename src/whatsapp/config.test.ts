@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     getWhatsAppProvider,
+    getWhatsAppInteractiveMenuText,
+    isWhatsAppInteractiveEnabled,
     validateWhatsAppConfiguration,
 } from './config';
 import { getWhatsAppAllowlist } from './allowlist';
@@ -10,6 +12,27 @@ afterEach(() => {
 });
 
 describe('WhatsApp configuration', () => {
+    it('keeps interactive messaging disabled unless explicitly enabled', () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
+        expect(isWhatsAppInteractiveEnabled()).toBe(false);
+
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        expect(isWhatsAppInteractiveEnabled()).toBe(true);
+
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '1');
+        expect(isWhatsAppInteractiveEnabled()).toBe(false);
+    });
+
+    it('uses the default interactive menu text unless configured', () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MENU_TEXT', '');
+        expect(getWhatsAppInteractiveMenuText()).toBe(
+            'Olá! Como posso ajudar?',
+        );
+
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MENU_TEXT', '  Escolha uma opção  ');
+        expect(getWhatsAppInteractiveMenuText()).toBe('Escolha uma opção');
+    });
+
     it('defaults to Evolution and requires no YCloud configuration', () => {
         vi.stubEnv('WHATSAPP_PROVIDER', '');
         vi.stubEnv('YCLOUD_API_KEY', '');

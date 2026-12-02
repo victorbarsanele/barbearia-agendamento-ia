@@ -1,7 +1,83 @@
 import { normalizarTelefone } from '../utils/telefone';
 import { validateWhatsAppAllowlist } from './allowlist';
+import { canonicalizeYCloudPhone } from './ycloud-inbound.adapter';
 
 export type WhatsAppProvider = 'evolution' | 'ycloud';
+
+export function isWhatsAppInteractiveEnabled(): boolean {
+    return process.env.WHATSAPP_INTERACTIVE_ENABLED === 'true';
+}
+
+export interface WhatsAppInteractiveDecision {
+    ativo: boolean;
+    motivo: 'desativado' | 'todos' | 'allowlist' | 'fora_da_allowlist';
+}
+
+function getWhatsAppInteractiveAllowlist(): {
+    active: boolean;
+    phones: ReadonlySet<string>;
+} {
+    const configured = process.env.WHATSAPP_INTERACTIVE_ALLOWLIST;
+    if (configured === undefined || configured.trim() === '') {
+        return { active: false, phones: new Set() };
+    }
+
+    const phones = new Set(
+        configured
+            .split(',')
+            .map((entry) => canonicalizeYCloudPhone(entry.trim()))
+            .filter(
+                (entry): entry is string =>
+                    entry !== null && /^\d{8,15}$/.test(entry),
+            ),
+    );
+    if (phones.size === 0) {
+        throw new Error(
+            'WHATSAPP_INTERACTIVE_ALLOWLIST contém conteúdo, mas nenhuma entrada válida.',
+        );
+    }
+
+    return { active: true, phones };
+}
+
+export function interactiveAtivoPara(
+    telefone: string,
+): WhatsAppInteractiveDecision {
+    const digits = telefone.replace(/\D/g, '');
+    const phone = canonicalizeYCloudPhone(telefone);
+    let decision: WhatsAppInteractiveDecision;
+
+    if (!isWhatsAppInteractiveEnabled()) {
+        decision = { ativo: false, motivo: 'desativado' };
+    } else {
+        const allowlist = getWhatsAppInteractiveAllowlist();
+        if (!allowlist.active) {
+            decision = { ativo: true, motivo: 'todos' };
+        } else {
+            const ativo =
+                phone !== null &&
+                /^\d{8,15}$/.test(phone) &&
+                allowlist.phones.has(phone);
+            decision = {
+                ativo,
+                motivo: ativo ? 'allowlist' : 'fora_da_allowlist',
+            };
+        }
+    }
+
+    console.info('[WHATSAPP] interactive_access_decision', {
+        telefoneFinal: digits.slice(-4),
+        ...decision,
+    });
+    return decision;
+}
+
+export function getWhatsAppInteractiveMenuText(): string {
+    return (
+        process.env.WHATSAPP_INTERACTIVE_MENU_TEXT?.trim() ||
+        'Olá! Como posso ajudar?'
+    );
+}
 
 export function getWhatsAppProvider(): WhatsAppProvider {
     const provider = process.env.WHATSAPP_PROVIDER || 'evolution';
@@ -18,6 +94,9 @@ export function getWhatsAppProvider(): WhatsAppProvider {
 export function validateWhatsAppConfiguration(): void {
     const provider = getWhatsAppProvider();
     validateWhatsAppAllowlist();
+    if (isWhatsAppInteractiveEnabled()) {
+        getWhatsAppInteractiveAllowlist();
+    }
 
     if (provider === 'evolution') {
         return;

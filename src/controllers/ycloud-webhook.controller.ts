@@ -14,7 +14,11 @@ import { avisarBarbeiroUsuarioSemTelefone } from '../services/ycloud-username-no
 import { IncomingWhatsAppMessage } from '../whatsapp/types';
 import { parseYCloudWebhookEvent } from '../whatsapp/ycloud-inbound.adapter';
 import { verifyYCloudSignature } from '../whatsapp/ycloud-signature';
-import { getWhatsAppProvider } from '../whatsapp/config';
+import {
+    getWhatsAppProvider,
+    interactiveAtivoPara,
+    type WhatsAppInteractiveDecision,
+} from '../whatsapp/config';
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import { numeroEstaIgnorado } from '../services/numero-ignorado-whatsapp.service';
 import { getReativacaoRepository } from '../repositories/reativacao.repository';
@@ -31,9 +35,14 @@ function mascararTelefone(phone: string): string {
 
 export async function processarEventoYCloud(
     message: IncomingWhatsAppMessage,
+    interactiveDecision?: WhatsAppInteractiveDecision,
 ): Promise<void> {
     if (message.phone) {
-        await processarMensagemRecebida(message);
+        if (interactiveDecision) {
+            await processarMensagemRecebida(message, interactiveDecision);
+        } else {
+            await processarMensagemRecebida(message);
+        }
         return;
     }
 
@@ -238,6 +247,11 @@ export async function receberYCloudWebhook(
         reativacaoAction?.type === 'lembrete'
             ? reativacaoAction
             : null;
+    const interactiveDecision =
+        message.kind === 'interactive_reply'
+            ? interactiveAtivoPara(message.phone ?? '')
+            : null;
+    const interactiveAllowedForSender = interactiveDecision?.ativo ?? false;
 
     if (lembreteAction && message.phone) {
         try {
@@ -275,7 +289,12 @@ export async function receberYCloudWebhook(
         return;
     }
 
-    if (message.kind === 'button_reply' && !message.phone) {
+    if (
+        (message.kind === 'button_reply' ||
+            (message.kind === 'interactive_reply' &&
+                interactiveAllowedForSender)) &&
+        !message.phone
+    ) {
         console.warn(
             '[YCLOUD WEBHOOK] Quick reply ignorado: telefone do remetente ausente.',
         );
@@ -283,7 +302,10 @@ export async function receberYCloudWebhook(
         return;
     }
 
-    if (message.kind === 'unknown') {
+    if (
+        message.kind === 'unknown' ||
+        (message.kind === 'interactive_reply' && !interactiveAllowedForSender)
+    ) {
         if (message.rawType) {
             console.info('[YCLOUD WEBHOOK] Tipo de mensagem ignorado', {
                 provider: message.provider,
@@ -338,6 +360,7 @@ export async function receberYCloudWebhook(
     if (
         reativacaoAction === null &&
         message.kind !== 'non_text' &&
+        message.kind !== 'interactive_reply' &&
         !message.text
     ) {
         void reply.status(200).send({ ok: true });
@@ -388,7 +411,10 @@ export async function receberYCloudWebhook(
         return;
     }
 
-    void processarEventoYCloud(message).catch(() => {
+    const processing = interactiveDecision
+        ? processarEventoYCloud(message, interactiveDecision)
+        : processarEventoYCloud(message);
+    void processing.catch(() => {
         console.error('[YCLOUD WEBHOOK] Falha no processamento assíncrono.');
     });
 }

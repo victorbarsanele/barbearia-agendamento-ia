@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sendYCloudTemplate, sendYCloudText } from './ycloud-outbound.adapter';
-import { sendWhatsAppText } from './whatsapp-outbound.service';
+import {
+    sendWhatsAppInteractive,
+    sendWhatsAppText,
+} from './whatsapp-outbound.service';
+import type { InteractiveButtons, InteractiveList } from './types';
 
 const API_KEY = 'ycloud-api-key-test';
 
@@ -9,6 +13,8 @@ beforeEach(() => {
     vi.stubEnv('YCLOUD_API_KEY', API_KEY);
     vi.stubEnv('YCLOUD_FROM_NUMBER', '+5511888888888');
     vi.stubEnv('SIMULACAO_WEBHOOK', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
     vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue({
@@ -22,6 +28,29 @@ beforeEach(() => {
     );
 });
 
+function buttonMessage(
+    overrides: Partial<InteractiveButtons> = {},
+): InteractiveButtons {
+    return {
+        type: 'buttons',
+        body: 'Escolha uma opção',
+        buttons: [{ id: 'continue', title: 'Continuar' }],
+        ...overrides,
+    };
+}
+
+function listMessage(
+    overrides: Partial<InteractiveList> = {},
+): InteractiveList {
+    return {
+        type: 'list',
+        body: 'Escolha um horário',
+        buttonLabel: 'Ver opções',
+        rows: [{ id: 'morning', title: 'Manhã' }],
+        ...overrides,
+    };
+}
+
 afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
@@ -29,6 +58,246 @@ afterEach(() => {
 });
 
 describe('YCloud outbound adapter', () => {
+    it('sends interactive reply buttons with safe metadata-only logs', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await sendWhatsAppInteractive(
+            '5511999999999',
+            buttonMessage({
+                buttons: [
+                    { id: 'yes', title: 'Sim' },
+                    { id: 'no', title: 'Não' },
+                ],
+            }),
+        );
+
+        const [, init] = vi.mocked(fetch).mock.calls[0]!;
+        expect(JSON.parse(String(init?.body))).toEqual({
+            from: '+5511888888888',
+            to: '+5511999999999',
+            type: 'interactive',
+            interactive: {
+                type: 'button',
+                body: { text: 'Escolha uma opção' },
+                action: {
+                    buttons: [
+                        { type: 'reply', reply: { id: 'yes', title: 'Sim' } },
+                        { type: 'reply', reply: { id: 'no', title: 'Não' } },
+                    ],
+                },
+            },
+        });
+        expect(info).toHaveBeenCalledWith(
+            '[YCLOUD] Mensagem interativa aceita',
+            { tipo: 'buttons', quantidade: 2, status: 'accepted' },
+        );
+        expect(JSON.stringify(info.mock.calls)).not.toContain(
+            'Escolha uma opção',
+        );
+        expect(JSON.stringify(info.mock.calls)).not.toContain('5511999999999');
+        info.mockRestore();
+    });
+
+    it('sends list rows and preserves their IDs exactly', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const rowId = 'c123456789012345678901234';
+
+        await sendWhatsAppInteractive(
+            '5511999999999',
+            listMessage({
+                buttonLabel: 'Horários',
+                sectionTitle: 'Hoje',
+                rows: [{ id: rowId, title: '09:00', description: 'Livre' }],
+            }),
+        );
+
+        const [, init] = vi.mocked(fetch).mock.calls[0]!;
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+            type: 'interactive',
+            interactive: {
+                type: 'list',
+                body: { text: 'Escolha um horário' },
+                action: {
+                    button: 'Horários',
+                    sections: [
+                        {
+                            title: 'Hoje',
+                            rows: [
+                                {
+                                    id: rowId,
+                                    title: '09:00',
+                                    description: 'Livre',
+                                },
+                            ],
+                        },
+                    ],
+                },
+            },
+        });
+    });
+
+    it('sanitizes visible text but never rewrites interactive IDs', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const internalId = 'c123456789012345678901234';
+
+        await sendWhatsAppInteractive(
+            '5511999999999',
+            buttonMessage({
+                body: `Escolha ${internalId} agora`,
+                buttons: [{ id: internalId, title: `Continuar ${internalId}` }],
+            }),
+        );
+
+        const [, init] = vi.mocked(fetch).mock.calls[0]!;
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+            interactive: {
+                body: { text: 'Escolha agora' },
+                action: {
+                    buttons: [
+                        { reply: { id: internalId, title: 'Continuar' } },
+                    ],
+                },
+            },
+        });
+    });
+
+    it('rejects interactive sends while disabled before making a request', async () => {
+        await expect(
+            sendWhatsAppInteractive('5511999999999', buttonMessage()),
+        ).rejects.toMatchObject({
+            name: 'WhatsAppInteractiveError',
+            code: 'disabled',
+        });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('enforces the active allowlist before making an interactive request', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_ALLOWLIST', '5511888888888');
+
+        await expect(
+            sendWhatsAppInteractive('5511999999999', buttonMessage()),
+        ).rejects.toMatchObject({
+            name: 'WhatsAppInteractiveError',
+            code: 'recipient_not_allowlisted',
+        });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('enforces the interactive-only allowlist before making a request', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_ALLOWLIST', '');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '5511888888888');
+
+        await expect(
+            sendWhatsAppInteractive('5511999999999', buttonMessage()),
+        ).rejects.toMatchObject({
+            name: 'WhatsAppInteractiveError',
+            code: 'recipient_not_allowlisted',
+        });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects unsupported providers and invalid recipients without network calls', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_PROVIDER', 'evolution');
+        await expect(
+            sendWhatsAppInteractive('5511999999999', buttonMessage()),
+        ).rejects.toMatchObject({ code: 'unsupported_provider' });
+
+        vi.stubEnv('WHATSAPP_PROVIDER', 'ycloud');
+        await expect(
+            sendWhatsAppInteractive('invalid', buttonMessage()),
+        ).rejects.toMatchObject({ code: 'invalid_recipient' });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['button body', buttonMessage({ body: 'x'.repeat(1025) })],
+        [
+            'empty sanitized body',
+            buttonMessage({ body: 'c123456789012345678901234' }),
+        ],
+        [
+            'button title',
+            buttonMessage({ buttons: [{ id: 'id', title: 'x'.repeat(21) }] }),
+        ],
+        [
+            'button count',
+            buttonMessage({
+                buttons: Array.from({ length: 4 }, (_, index) => ({
+                    id: `id-${index}`,
+                    title: `B${index}`,
+                })),
+            }),
+        ],
+        [
+            'button ID',
+            buttonMessage({ buttons: [{ id: 'x'.repeat(201), title: 'Ok' }] }),
+        ],
+        ['list body', listMessage({ body: 'x'.repeat(1025) })],
+        ['list label', listMessage({ buttonLabel: 'x'.repeat(21) })],
+        ['section title', listMessage({ sectionTitle: 'x'.repeat(25) })],
+        [
+            'row title',
+            listMessage({ rows: [{ id: 'id', title: 'x'.repeat(25) }] }),
+        ],
+        [
+            'row description',
+            listMessage({
+                rows: [{ id: 'id', title: 'Ok', description: 'x'.repeat(73) }],
+            }),
+        ],
+        [
+            'row count',
+            listMessage({
+                rows: Array.from({ length: 11 }, (_, index) => ({
+                    id: `id-${index}`,
+                    title: 'Ok',
+                })),
+            }),
+        ],
+    ])(
+        'rejects %s above provider limits without sending',
+        async (_field, message) => {
+            vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+            await expect(
+                sendWhatsAppInteractive('5511999999999', message),
+            ).rejects.toMatchObject({
+                name: 'WhatsAppInteractiveError',
+                code: 'invalid_message',
+            });
+            expect(fetch).not.toHaveBeenCalled();
+        },
+    );
+
+    it('accepts all documented content and item limits exactly', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        await sendWhatsAppInteractive(
+            '5511999999999',
+            buttonMessage({
+                body: 'b'.repeat(1024),
+                buttons: [{ id: 'i'.repeat(200), title: 't'.repeat(20) }],
+            }),
+        );
+        await sendWhatsAppInteractive(
+            '5511999999999',
+            listMessage({
+                body: 'b'.repeat(1024),
+                buttonLabel: 'l'.repeat(20),
+                sectionTitle: 's'.repeat(24),
+                rows: Array.from({ length: 10 }, (_, index) => ({
+                    id: `row-${index}`,
+                    title: 't'.repeat(24),
+                    description: 'd'.repeat(72),
+                })),
+            }),
+        );
+
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
     it('sends text to sendDirectly with API key and E.164 sender and recipient', async () => {
         await sendWhatsAppText('5511999999999@s.whatsapp.net', 'Olá');
 
