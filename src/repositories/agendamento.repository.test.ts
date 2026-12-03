@@ -16,6 +16,7 @@ import {
     isViolacaoDeSobreposicao,
     listarPendentesParaAgendamentoAutoConclusao,
     listarParaConclusaoAutomatica,
+    listarAgendamentosAtivosNaJanela,
     listarComFiltros,
     listarSiblingsEditaveisDoLote,
     listarTodos,
@@ -62,6 +63,31 @@ describe('agendamento.repository.listarTodos', () => {
                 ],
             }),
         );
+    });
+});
+
+describe('agendamento.repository.listarAgendamentosAtivosNaJanela', () => {
+    it('filtra por sobreposição, exclui cancelados e seleciona só os campos de disponibilidade', async () => {
+        vi.clearAllMocks();
+        const inicio = new Date('2026-12-02T03:00:00.000Z');
+        const fim = new Date('2026-12-12T03:00:00.000Z');
+        vi.mocked(prisma.agendamento.findMany).mockResolvedValue([]);
+
+        await listarAgendamentosAtivosNaJanela(inicio, fim);
+
+        expect(prisma.agendamento.findMany).toHaveBeenCalledWith({
+            where: {
+                status: { not: StatusAgendamento.CANCELADO },
+                dataHoraInicio: { lt: fim },
+                dataHoraFim: { gt: inicio },
+            },
+            select: {
+                status: true,
+                dataHoraInicio: true,
+                dataHoraFim: true,
+            },
+            orderBy: { dataHoraInicio: 'asc' },
+        });
     });
 });
 

@@ -21,6 +21,7 @@ vi.mock('@google/genai', () => ({
 
 vi.mock('../repositories/agendamento.repository', () => ({
     listarTodos: vi.fn(),
+    listarAgendamentosAtivosNaJanela: vi.fn(),
 }));
 
 vi.mock('../repositories/bloqueio.repository', () => ({
@@ -68,6 +69,7 @@ import { InMemoryPendingAgendamentoRepository } from '../repositories/pending-ag
 import * as agendamentoService from './agendamento.service';
 import { listarPeriodosBloqueados } from '../utils/periodos-bloqueados';
 import {
+    calcularDiasDisponiveisInterativos,
     __testables,
     classificarMidiaComprovante,
     processarMensagemWhatsapp,
@@ -3233,5 +3235,87 @@ describe('gemini.service classificação de comprovante', () => {
             classificarMidiaComprovante(Buffer.from('img'), 'image/png'),
         ).resolves.toEqual({ ok: false });
         expect(JSON.stringify(errorLog.mock.calls)).not.toContain('sig=secret');
+    });
+});
+
+describe('dias disponíveis para agendamento interativo', () => {
+    it('matches full-snapshot availability using one bounded local-date query', async () => {
+        const bookings = [
+            {
+                status: StatusAgendamento.AGENDADO,
+                dataHoraInicio: new Date('2026-07-22T10:00:00-03:00'),
+                dataHoraFim: new Date('2026-07-22T10:30:00-03:00'),
+            },
+        ];
+        vi.mocked(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).mockResolvedValue(bookings as never);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+        vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        const resultado = await calcularDiasDisponiveisInterativos(
+            servicoBase as never,
+        );
+        const horizonteAte = '2026-08-10';
+        const esperado = __testables
+            .buscarProximasDatasDisponiveisPuro(
+                '2026-07-21',
+                horizonteAte,
+                criarConfiguracoesHorario(),
+                servicoBase,
+                {
+                    agendamentos: bookings as never,
+                    bloqueios: [],
+                    agora: new Date('2026-07-21T12:00:00Z'),
+                    configuracaoAntecedencia: {
+                        minAntecedenciaMinutos: 60,
+                        ofertaFolgaMinutos: 0,
+                    },
+                },
+                {
+                    limiteDatas: 9,
+                    limiteHorariosPorData: 0,
+                    incluirDataInicial: true,
+                    incluirContagemTotal: true,
+                },
+            )
+            .map(({ data, diaSemana, quantidadeHorarios }) => ({
+                data,
+                diaSemana,
+                quantidadeHorarios: quantidadeHorarios ?? 0,
+            }));
+
+        expect(resultado.dias).toEqual(esperado);
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledWith(
+            new Date('2026-07-21T00:00:00-03:00'),
+            new Date('2026-08-11T00:00:00-03:00'),
+        );
+        expect(agendamentoRepository.listarTodos).not.toHaveBeenCalled();
+    });
+
+    it('revalidates a free selected day even when it is outside the visible first nine', async () => {
+        vi.mocked(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).mockResolvedValue([]);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+
+        const resultado = await calcularDiasDisponiveisInterativos(
+            servicoBase as never,
+            '2026-08-03',
+        );
+
+        expect(resultado.dias).toHaveLength(9);
+        expect(resultado.dias.some((dia) => dia.data === '2026-08-03')).toBe(
+            false,
+        );
+        expect(resultado.diaSelecionadoDisponivel).toBe(true);
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
     });
 });

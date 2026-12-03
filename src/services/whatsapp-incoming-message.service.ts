@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { formatInTimeZone } from 'date-fns-tz';
 import {
     buscarClientePorTelefoneVariantes,
+    calcularDiasDisponiveisInterativos,
     classificarMidiaComprovante,
     escalarParaHumano,
     obterEstadoEscalonamento,
@@ -54,6 +55,12 @@ import {
     decodeInteractiveAction,
     encodeInteractiveAction,
 } from '../whatsapp/interactive-ids';
+import {
+    INTERACTIVE_DAY_LIST_BUTTON,
+    INTERACTIVE_DAY_LIST_SECTION,
+    INTERACTIVE_NO_AVAILABLE_DAYS_TEXT,
+    INTERACTIVE_STALE_DAY_TEXT,
+} from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
 import type { GeminiUsageContext } from './gemini-usage';
 
@@ -156,6 +163,34 @@ function truncarCaracteres(value: string, maxLength: number): string {
     return Array.from(value).slice(0, maxLength).join('');
 }
 
+function truncarNomeComReticencias(value: string, maxLength: number): string {
+    const caracteres = Array.from(value);
+    if (caracteres.length <= maxLength) {
+        return value;
+    }
+
+    const prefixo = caracteres.slice(0, maxLength - 1).join('');
+    const limitePalavra = prefixo.lastIndexOf(' ');
+    const nome = limitePalavra > 0 ? prefixo.slice(0, limitePalavra) : prefixo;
+    return `${nome.trimEnd()}…`;
+}
+
+function formatarDataDaLista(data: string): string {
+    const date = new Date(`${data}T12:00:00-03:00`);
+    const partes = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: TIME_ZONE,
+        weekday: 'short',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+    }).formatToParts(date);
+    const weekday = partes.find((parte) => parte.type === 'weekday')?.value;
+    const dia = partes.find((parte) => parte.type === 'day')?.value;
+    const mes = partes.find((parte) => parte.type === 'month')?.value;
+    const ano = partes.find((parte) => parte.type === 'year')?.value;
+    return `${weekday?.charAt(0).toLocaleUpperCase('pt-BR')}${weekday?.slice(1)} ${dia}/${mes}/${ano}`;
+}
+
 function montarTituloBotaoHumano(): string {
     const identidade = carregarIdentidadeBarbeiro();
     const aliasesConfigurados = (process.env.BARBER_ALIASES ?? '')
@@ -242,16 +277,15 @@ async function enviarListaServicos(
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2,
                   }).format(Number(servico.preco));
-        const description = truncarCaracteres(
-            `R$ ${preco} · ${servico.duracaoMinutos} min`,
-            72,
-        );
+        const sufixo = ` · R$ ${preco} · ${servico.duracaoMinutos} min`;
+        const nomeMaxLength = Math.max(1, 72 - Array.from(sufixo).length);
+        const description = `${truncarNomeComReticencias(servico.nome, nomeMaxLength)}${sufixo}`;
         return {
             id: encodeInteractiveAction({
                 type: 'service',
                 serviceId: servico.id,
             }),
-            title: truncarCaracteres(servico.nome, 24),
+            title: truncarNomeComReticencias(servico.nome, 24),
             description,
         };
     });
@@ -289,19 +323,55 @@ async function processarRespostaInterativa(
         return;
     }
 
-    if (action.type === 'service') {
+    if (
+        action.type === 'service' ||
+        action.type === 'day' ||
+        action.type === 'other-date'
+    ) {
         const servico = await servicoRepository.buscarPorId(action.serviceId);
         if (!servico) {
             await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
             return;
         }
+
+        if (action.type === 'service') {
+            await enviarListaDias(phone, servico);
+            return;
+        }
+
+        if (action.type === 'other-date') {
+            await processarTextoDeCliente(
+                phone,
+                `Quero agendar: ${servico.nome}`,
+                message.messageId,
+                usageContext,
+                true,
+            );
+            return;
+        }
+
+        const disponibilidade = await calcularDiasDisponiveisInterativos(
+            servico,
+            `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`,
+        );
+        const dataSelecionada = `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`;
+        if (!disponibilidade.diaSelecionadoDisponivel) {
+            await sendWhatsAppText(phone, INTERACTIVE_STALE_DAY_TEXT);
+            await enviarListaDias(phone, servico, disponibilidade);
+            return;
+        }
+
         await processarTextoDeCliente(
             phone,
-            `Quero agendar: ${servico.nome}`,
+            `Quero agendar: ${servico.nome} para ${dataSelecionada}`,
             message.messageId,
             usageContext,
             true,
         );
+        return;
+    }
+
+    if (action.type !== 'menu') {
         return;
     }
 
@@ -328,6 +398,54 @@ async function processarRespostaInterativa(
             await sendWhatsAppText(phone, INTERACTIVE_OTHER_SERVICE_TEXT);
             return;
     }
+}
+
+async function enviarListaDias(
+    phone: string,
+    servico: NonNullable<
+        Awaited<ReturnType<typeof servicoRepository.buscarPorId>>
+    >,
+    dados?: Awaited<ReturnType<typeof calcularDiasDisponiveisInterativos>>,
+): Promise<void> {
+    const disponibilidade =
+        dados ?? (await calcularDiasDisponiveisInterativos(servico));
+    if (disponibilidade.mensagemBloqueioTotal) {
+        await sendWhatsAppText(phone, disponibilidade.mensagemBloqueioTotal);
+        return;
+    }
+    if (disponibilidade.dias.length === 0) {
+        await sendWhatsAppText(phone, INTERACTIVE_NO_AVAILABLE_DAYS_TEXT);
+        return;
+    }
+
+    const rows = disponibilidade.dias.slice(0, 9).map((dia) => ({
+        id: encodeInteractiveAction({
+            type: 'day',
+            serviceId: servico.id,
+            date: dia.data.replaceAll('-', ''),
+        }),
+        title: formatarDataDaLista(dia.data),
+        description:
+            dia.quantidadeHorarios === 1
+                ? '1 horário disponível'
+                : `${dia.quantidadeHorarios} horários disponíveis`,
+    }));
+    rows.push({
+        id: encodeInteractiveAction({
+            type: 'other-date',
+            serviceId: servico.id,
+        }),
+        title: 'Outra data',
+        description: 'Consulte uma data diferente',
+    });
+
+    await sendWhatsAppInteractive(phone, {
+        type: 'list',
+        body: `Escolha o dia para ${servico.nome}:`,
+        buttonLabel: INTERACTIVE_DAY_LIST_BUTTON,
+        sectionTitle: INTERACTIVE_DAY_LIST_SECTION,
+        rows,
+    });
 }
 
 async function talvezEnviarMenuInicial(

@@ -662,6 +662,32 @@ export async function reservarAvaliacaoDoDia(
     }
 }
 
+export async function listarAgendamentosAtivosNaJanela(
+    inicio: Date,
+    fim: Date,
+): Promise<
+    Array<
+        Pick<
+            AgendamentoComRelacoes,
+            'status' | 'dataHoraInicio' | 'dataHoraFim'
+        >
+    >
+> {
+    return prisma.agendamento.findMany({
+        where: {
+            status: { not: StatusAgendamento.CANCELADO },
+            dataHoraInicio: { lt: fim },
+            dataHoraFim: { gt: inicio },
+        },
+        select: {
+            status: true,
+            dataHoraInicio: true,
+            dataHoraFim: true,
+        },
+        orderBy: { dataHoraInicio: 'asc' },
+    });
+}
+
 export async function listarComFiltros(filtros: FiltrosListagemAgendamentos) {
     const dataHoraInicio: Prisma.DateTimeFilter = {};
     if (filtros.de) dataHoraInicio.gte = filtros.de;

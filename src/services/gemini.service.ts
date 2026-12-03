@@ -195,7 +195,7 @@ interface ResultadoCalculoDisponibilidade {
 }
 
 type AgendamentosDisponibilidade = Awaited<
-    ReturnType<typeof agendamentoRepository.listarTodos>
+    ReturnType<typeof agendamentoRepository.listarAgendamentosAtivosNaJanela>
 >;
 type BloqueiosDisponibilidade = Awaited<
     ReturnType<typeof bloqueioRepository.listarTodos>
@@ -217,6 +217,14 @@ interface ProximaDataDisponivel {
     data: string;
     diaSemana: string;
     horarios: string[];
+    quantidadeHorarios?: number;
+}
+
+interface LimitesProximasDatasDisponiveis {
+    limiteDatas?: number;
+    limiteHorariosPorData?: number;
+    incluirDataInicial?: boolean;
+    incluirContagemTotal?: boolean;
 }
 
 interface CriarAgendamentoArgs {
@@ -2056,6 +2064,36 @@ async function carregarDadosDisponibilidade(
     };
 }
 
+async function carregarDadosDisponibilidadeNaJanela(
+    hoje: string,
+    horizonteAte: string,
+    agora: Date,
+    bloqueios: BloqueiosDisponibilidade,
+): Promise<DadosDisponibilidade> {
+    const inicio = dateAtMinutesInBrasilia(hoje, 0);
+    const fim = dateAtMinutesInBrasilia(
+        somarDiasAChaveData(horizonteAte, 1),
+        0,
+    );
+    const agendamentos =
+        await agendamentoRepository.listarAgendamentosAtivosNaJanela(
+            inicio,
+            fim,
+        );
+    const { minAntecedenciaMinutos, ofertaFolgaMinutos } =
+        getAgendamentoConfig();
+
+    return {
+        agendamentos,
+        bloqueios,
+        agora,
+        configuracaoAntecedencia: {
+            minAntecedenciaMinutos,
+            ofertaFolgaMinutos,
+        },
+    };
+}
+
 async function calcularHorariosDisponiveis(
     data: string,
     date: Date,
@@ -2089,12 +2127,18 @@ function buscarProximasDatasDisponiveisPuro(
     configuracao: HorarioFuncionamentoConfig[],
     servico: ServicoParaDisponibilidade,
     dados: DadosDisponibilidade,
+    limites: LimitesProximasDatasDisponiveis = {},
 ): ProximaDataDisponivel[] {
+    const limiteDatas = limites.limiteDatas ?? LIMITE_PROXIMAS_DATAS;
+    const limiteHorariosPorData =
+        limites.limiteHorariosPorData ?? LIMITE_HORARIOS_POR_DATA;
     const proximasDatas: ProximaDataDisponivel[] = [];
 
     for (
-        let data = somarDiasAChaveData(dataPedida, 1);
-        data <= horizonteAte && proximasDatas.length < LIMITE_PROXIMAS_DATAS;
+        let data = limites.incluirDataInicial
+            ? dataPedida
+            : somarDiasAChaveData(dataPedida, 1);
+        data <= horizonteAte && proximasDatas.length < limiteDatas;
         data = somarDiasAChaveData(data, 1)
     ) {
         const date = parseDateOnly(data);
@@ -2126,7 +2170,10 @@ function buscarProximasDatasDisponiveisPuro(
         proximasDatas.push({
             data,
             diaSemana: nomeDiaDaSemana(diaDaSemanaEmBrasilia(data)),
-            horarios: resultado.horarios.slice(0, LIMITE_HORARIOS_POR_DATA),
+            horarios: resultado.horarios.slice(0, limiteHorariosPorData),
+            ...(limites.incluirContagemTotal
+                ? { quantidadeHorarios: resultado.horarios.length }
+                : {}),
         });
     }
 
@@ -2141,6 +2188,7 @@ async function buscarProximasDatasDisponiveis(
     options: {
         dados?: DadosDisponibilidade;
         bloqueiosSnapshot?: BloqueiosDisponibilidade;
+        limites?: LimitesProximasDatasDisponiveis;
     } = {},
 ): Promise<ProximaDataDisponivel[]> {
     const dados =
@@ -2153,7 +2201,154 @@ async function buscarProximasDatasDisponiveis(
         configuracao,
         servico,
         dados,
+        options.limites,
     );
+}
+
+export interface DiaDisponivelInterativo {
+    data: string;
+    diaSemana: string;
+    quantidadeHorarios: number;
+}
+
+export interface ResultadoDiasDisponiveisInterativos {
+    dias: DiaDisponivelInterativo[];
+    diaSelecionadoDisponivel?: boolean;
+    mensagemBloqueioTotal?: string;
+}
+
+export async function calcularDiasDisponiveisInterativos(
+    servico: Servico,
+    dataSelecionada?: string,
+): Promise<ResultadoDiasDisponiveisInterativos> {
+    const inicioCalculo = Date.now();
+    const agora = new Date();
+    const hoje = chaveDataEmBrasilia(agora);
+    const [configuracaoHorizonte, configuracao, bloqueios] = await Promise.all([
+        configuracaoAgendaRepository.obter().catch(() => ({
+            horizonteDias: null,
+            limiteAte: null,
+        })),
+        carregarConfiguracao(),
+        bloqueioRepository.listarTodos(),
+    ]);
+    const horizonteAte = calcularHorizonteAgenda(hoje, configuracaoHorizonte);
+    const dados = await carregarDadosDisponibilidadeNaJanela(
+        hoje,
+        horizonteAte,
+        agora,
+        bloqueios,
+    );
+    const dias = buscarProximasDatasDisponiveisPuro(
+        hoje,
+        horizonteAte,
+        configuracao,
+        servico,
+        dados,
+        {
+            limiteDatas: 9,
+            limiteHorariosPorData: 0,
+            incluirDataInicial: true,
+            incluirContagemTotal: true,
+        },
+    ).map(({ data, diaSemana, quantidadeHorarios }) => ({
+        data,
+        diaSemana,
+        quantidadeHorarios: quantidadeHorarios ?? 0,
+    }));
+
+    let diaSelecionadoDisponivel: boolean | undefined;
+    if (dataSelecionada !== undefined) {
+        const dataValida = parseDateOnly(dataSelecionada);
+        diaSelecionadoDisponivel = Boolean(
+            dataValida &&
+            dataSelecionada >= hoje &&
+            dataSelecionada <= horizonteAte &&
+            buscarProximasDatasDisponiveisPuro(
+                dataSelecionada,
+                dataSelecionada,
+                configuracao,
+                servico,
+                dados,
+                {
+                    limiteDatas: 1,
+                    limiteHorariosPorData: 0,
+                    incluirDataInicial: true,
+                    incluirContagemTotal: true,
+                },
+            ).some((dia) => dia.data === dataSelecionada),
+        );
+    }
+
+    let mensagemBloqueioTotal: string | undefined;
+    if (dias.length === 0) {
+        const periodos = listarPeriodosBloqueados(
+            hoje,
+            calcularDiasNoCalendario(hoje, horizonteAte),
+            configuracao,
+            bloqueios,
+        );
+        let encontrouDiaUtil = false;
+        let todosDiasUteisBloqueados = true;
+        for (
+            let data = hoje;
+            data <= horizonteAte;
+            data = somarDiasAChaveData(data, 1)
+        ) {
+            const date = parseDateOnly(data);
+            if (!date || !isWorkingDay(configuracao, date)) {
+                continue;
+            }
+            encontrouDiaUtil = true;
+            if (
+                !calcularPeriodoBloqueado(data, configuracao, bloqueios)
+                    .bloqueado
+            ) {
+                todosDiasUteisBloqueados = false;
+                break;
+            }
+        }
+        const periodo =
+            encontrouDiaUtil && todosDiasUteisBloqueados
+                ? periodos.find(
+                      (item) => item.inicio <= hoje && item.fim >= horizonteAte,
+                  )
+                : undefined;
+        if (periodo) {
+            const inicioPeriodo = parseDateOnly(periodo.inicio);
+            const fimPeriodo = parseDateOnly(periodo.fim);
+            const retorno = periodo.retornoEm
+                ? parseDateOnly(periodo.retornoEm)
+                : null;
+            const motivos = periodo.motivos
+                .map(higienizarMotivoBloqueio)
+                .filter(Boolean)
+                .slice(0, 3);
+            if (inicioPeriodo && fimPeriodo) {
+                const retornoTexto = retorno
+                    ? `O barbeiro volta a partir de ${formatarDataComDiaDaSemana(retorno, false)}.`
+                    : 'O período está sem previsão de retorno.';
+                const motivoTexto = motivos.length
+                    ? ` Motivo(s): ${motivos.join('; ')}.`
+                    : '';
+                mensagemBloqueioTotal = `A agenda está totalmente bloqueada de ${formatarDataComDiaDaSemana(inicioPeriodo, false)} até ${formatarDataComDiaDaSemana(fimPeriodo, false)}.${motivoTexto} ${retornoTexto}`;
+            }
+        }
+    }
+
+    console.info('dias_disponiveis_calculados', {
+        duracaoMs: Date.now() - inicioCalculo,
+        agendamentosNaJanela: dados.agendamentos.length,
+        diasEncontrados: dias.length,
+    });
+
+    return {
+        dias,
+        ...(diaSelecionadoDisponivel === undefined
+            ? {}
+            : { diaSelecionadoDisponivel }),
+        ...(mensagemBloqueioTotal ? { mensagemBloqueioTotal } : {}),
+    };
 }
 
 function resultadoBuscaSemServico(
