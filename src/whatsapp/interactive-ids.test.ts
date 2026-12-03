@@ -11,6 +11,11 @@ describe('interactive action IDs', () => {
         [{ type: 'menu', action: 'humano' }, 'menu:humano'],
         [{ type: 'menu', action: 'outro' }, 'menu:outro'],
         [{ type: 'service', serviceId: 'c123abc' }, 'svc:c123abc'],
+        [
+            { type: 'day', serviceId: 'c123abc', date: '20261203' },
+            'dia:c123abc:20261203',
+        ],
+        [{ type: 'other-date', serviceId: 'c123abc' }, 'dia:outra:c123abc'],
     ] as const)('round-trips %s', (action, encoded) => {
         expect(encodeInteractiveAction(action)).toBe(encoded);
         expect(decodeInteractiveAction(encoded)).toEqual(action);
@@ -25,6 +30,16 @@ describe('interactive action IDs', () => {
         'svc:',
         'svc:has space',
         'svc:id.com.dots',
+        'dia:c123:20261340',
+        'dia:c123:00000101',
+        'dia:c123:20260230',
+        'dia:c123:2026123',
+        'dia:c123:20261203:extra',
+        'dia:has space:20261203',
+        'dia:unknownprefix:c123:20261203',
+        'dia:outra:has space',
+        `dia:${'a'.repeat(188)}:20261203`,
+        `dia:outra:${'a'.repeat(191)}`,
         `svc:${'a'.repeat(197)}`,
         'menu:agendar'.padEnd(201, 'x'),
         null,
@@ -37,6 +52,23 @@ describe('interactive action IDs', () => {
     it('rejects invalid service IDs during encoding', () => {
         expect(() =>
             encodeInteractiveAction({ type: 'service', serviceId: 'bad id' }),
+        ).toThrow('ID de serviço interativo inválido.');
+    });
+
+    it('rejects invalid dates and IDs that exceed the provider limit during encoding', () => {
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'day',
+                serviceId: 'c123',
+                date: '20261340',
+            }),
+        ).toThrow('ID de serviço interativo inválido.');
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'day',
+                serviceId: 'a'.repeat(188),
+                date: '20261203',
+            }),
         ).toThrow('ID de serviço interativo inválido.');
     });
 });

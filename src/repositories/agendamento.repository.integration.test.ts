@@ -226,6 +226,89 @@ describe('agendamento.repository.listarTodos ordenação de encaixes', () => {
     });
 });
 
+describe('agendamento.repository.listarAgendamentosAtivosNaJanela', () => {
+    it('returns active intervals overlapping the half-open window only', async () => {
+        const inicio = horarioUnico(20_000);
+        const fim = new Date(inicio.getTime() + 2 * 60 * 60_000);
+        const intervalos = [
+            {
+                id: `janela-${entidades.clienteId}-cruza-inicio`,
+                inicio: new Date(inicio.getTime() - 30 * 60_000),
+                fim: new Date(inicio.getTime() + 30 * 60_000),
+                status: StatusAgendamento.AGENDADO,
+            },
+            {
+                id: `janela-${entidades.clienteId}-dentro`,
+                inicio: new Date(inicio.getTime() + 30 * 60_000),
+                fim: new Date(inicio.getTime() + 60 * 60_000),
+                status: StatusAgendamento.AGENDADO,
+            },
+            {
+                id: `janela-${entidades.clienteId}-cruza-fim`,
+                inicio: new Date(fim.getTime() - 30 * 60_000),
+                fim: new Date(fim.getTime() + 30 * 60_000),
+                status: StatusAgendamento.AGENDADO,
+            },
+            {
+                id: `janela-${entidades.clienteId}-adjacente`,
+                inicio: new Date(inicio.getTime() - 60 * 60_000),
+                fim: inicio,
+                status: StatusAgendamento.AGENDADO,
+            },
+            {
+                id: `janela-${entidades.clienteId}-cancelado`,
+                inicio: new Date(inicio.getTime() + 60 * 60_000),
+                fim: new Date(inicio.getTime() + 90 * 60_000),
+                status: StatusAgendamento.CANCELADO,
+            },
+        ];
+
+        await prisma.agendamento.createMany({
+            data: intervalos.slice(0, 3).map((intervalo) => ({
+                id: intervalo.id,
+                clienteId: entidades.clienteId,
+                servicoId: entidades.servicoId,
+                dataHoraInicio: intervalo.inicio,
+                dataHoraFim: intervalo.fim,
+                status: intervalo.status,
+            })),
+        });
+
+        const encontrados =
+            await agendamentoRepository.listarAgendamentosAtivosNaJanela(
+                inicio,
+                fim,
+            );
+
+        expect(encontrados.map(({ dataHoraInicio }) => dataHoraInicio)).toEqual(
+            intervalos
+                .slice(0, 3)
+                .map(({ inicio: dataHoraInicio }) => dataHoraInicio)
+                .sort((a, b) => a.getTime() - b.getTime()),
+        );
+
+        await prisma.agendamento.deleteMany({
+            where: { clienteId: entidades.clienteId },
+        });
+        await prisma.agendamento.createMany({
+            data: intervalos.slice(3).map((intervalo) => ({
+                id: intervalo.id,
+                clienteId: entidades.clienteId,
+                servicoId: entidades.servicoId,
+                dataHoraInicio: intervalo.inicio,
+                dataHoraFim: intervalo.fim,
+                status: intervalo.status,
+            })),
+        });
+        const foraDaJanela =
+            await agendamentoRepository.listarAgendamentosAtivosNaJanela(
+                inicio,
+                fim,
+            );
+        expect(foraDaJanela).toEqual([]);
+    });
+});
+
 async function criarLotePeloCatalogo(
     pacoteId: string,
     slots: { data: string; horario: string }[],
