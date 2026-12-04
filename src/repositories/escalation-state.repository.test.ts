@@ -61,6 +61,48 @@ describe('InMemoryEscalationStateRepository', () => {
         ).toBe('PERMITIDO');
     });
 
+    it('counts a valid interactive reply daily without consuming the window', async () => {
+        const repository = new InMemoryEscalationStateRepository();
+        const input = {
+            agora: NOW,
+            diaLocal: formatInTimeZone(NOW, TIME_ZONE, 'yyyy-MM-dd'),
+            windowMs: 60_000,
+            maxMessages: 1,
+            softblockMs: 300_000,
+            dailyMaxMessages: 80,
+        };
+
+        const click = await repository.contabilizarMensagemBot(PHONE, {
+            ...input,
+            contabilizarNaJanela: false,
+        });
+        const stateAfterClick = await repository.obter(PHONE, NOW);
+        const text = await repository.contabilizarMensagemBot(PHONE, {
+            ...input,
+            agora: new Date(NOW.getTime() + 1),
+        });
+        const stateAfterText = await repository.obter(
+            PHONE,
+            new Date(NOW.getTime() + 1),
+        );
+
+        expect(click).toMatchObject({
+            resultado: 'PERMITIDO',
+            janelaContador: 0,
+            contadorDiario: 1,
+        });
+        expect(stateAfterClick?.janelaInicioEm).toBeNull();
+        expect(stateAfterClick?.janelaContador).toBe(0);
+        expect(text).toMatchObject({
+            resultado: 'PERMITIDO',
+            janelaContador: 1,
+            contadorDiario: 2,
+        });
+        expect(stateAfterText?.janelaInicioEm).toEqual(
+            new Date(NOW.getTime() + 1),
+        );
+    });
+
     it('releases the notice claim after send failure and claims only one retry', async () => {
         const repository = new InMemoryEscalationStateRepository();
         const input = {

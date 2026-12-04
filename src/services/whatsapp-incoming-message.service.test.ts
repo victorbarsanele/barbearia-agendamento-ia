@@ -166,6 +166,10 @@ beforeEach(() => {
     interactiveMocks.send.mockResolvedValue(undefined);
     interactiveMocks.listarServicos.mockResolvedValue([]);
     interactiveMocks.buscarServico.mockResolvedValue(null);
+    vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+        servico: null,
+        dias: [],
+    });
     vi.mocked(transcreverAudio).mockResolvedValue({
         ok: true,
         text: 'transcrição',
@@ -303,20 +307,39 @@ describe('processarMensagemRecebida', () => {
                     {
                         id: 'svc:c123456789012345678901234',
                         title: 'Corte clássico',
-                        description: 'Corte clássico · R$ 45,00 · 30 min',
+                        description: 'R$ 45,00 · 30 min',
                     },
                 ],
             }),
         );
         expect(countMessages).toHaveBeenCalledOnce();
+        expect(countMessages).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({ contabilizarNaJanela: false }),
+        );
         expect(sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it('keeps ordinary text in both the rolling window and daily count', async () => {
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
+
+        await processarMensagemRecebida(criarMensagem('Quero agendar'));
+
+        expect(countMessages).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({ contabilizarNaJanela: true }),
+        );
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
     });
 
     it('dispatches service IDs to the available-day list using the catalog name', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         const service = criarServico({ nome: 'Barba premium' });
-        interactiveMocks.buscarServico.mockResolvedValue(service as never);
         vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: service as never,
             dias: [
                 {
                     data: '2026-07-22',
@@ -333,11 +356,8 @@ describe('processarMensagemRecebida', () => {
             ),
         );
 
-        expect(interactiveMocks.buscarServico).toHaveBeenCalledWith(
-            'c123456789012345678901234',
-        );
         expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
-            service,
+            'c123456789012345678901234',
         );
         expect(interactiveMocks.send).toHaveBeenCalledWith(
             phone,
@@ -367,8 +387,8 @@ describe('processarMensagemRecebida', () => {
     it('dispatches a selected available day as canonical service and ISO date text', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         const service = criarServico({ nome: 'Barba premium' });
-        interactiveMocks.buscarServico.mockResolvedValue(service as never);
         vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: service as never,
             diaSelecionadoDisponivel: true,
             dias: [
                 {
@@ -383,16 +403,13 @@ describe('processarMensagemRecebida', () => {
             criarReplyInterativo('dia:c123456789012345678901234:20260722'),
         );
 
-        expect(interactiveMocks.buscarServico).toHaveBeenCalledWith(
-            'c123456789012345678901234',
-        );
         expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
-            service,
+            'c123456789012345678901234',
             '2026-07-22',
         );
         expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
             phone,
-            'Quero agendar: Barba premium para 2026-07-22',
+            'Quero agendar: Barba premium no dia 22/07/2026 (quarta-feira)',
             'message-1',
             expect.objectContaining({ origem: 'texto' }),
         );
@@ -402,8 +419,8 @@ describe('processarMensagemRecebida', () => {
     it('refreshes available days when a selected day is stale', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         const service = criarServico({ nome: 'Barba premium' });
-        interactiveMocks.buscarServico.mockResolvedValue(service as never);
         vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: service as never,
             diaSelecionadoDisponivel: false,
             dias: [
                 {
@@ -439,8 +456,8 @@ describe('processarMensagemRecebida', () => {
     it('limits the day list to nine dates plus Outra data', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         const service = criarServico({ nome: 'Corte clássico' });
-        interactiveMocks.buscarServico.mockResolvedValue(service as never);
         vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: service as never,
             dias: Array.from({ length: 11 }, (_, index) => {
                 const date = new Date('2026-07-21T12:00:00Z');
                 date.setUTCDate(date.getUTCDate() + index);
@@ -462,6 +479,29 @@ describe('processarMensagemRecebida', () => {
         expect(
             message?.type === 'list' ? message.rows.at(-1)?.title : undefined,
         ).toBe('Outra data');
+    });
+
+    it('shows the full service name in the description only when the title is truncated', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const service = criarServico({
+            nome: 'Corte clássico com degradê longo',
+        });
+        interactiveMocks.listarServicos.mockResolvedValue([service] as never);
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:agendar'));
+
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                rows: [
+                    {
+                        id: 'svc:c123456789012345678901234',
+                        title: 'Corte clássico com…',
+                        description: 'Corte clássico com degradê longo',
+                    },
+                ],
+            }),
+        );
     });
 
     it('routes Outra data to Gemini with the catalog service name', async () => {
@@ -524,6 +564,10 @@ describe('processarMensagemRecebida', () => {
     it('sends one safe fallback for invalid action IDs without logging their value', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const countMessages = vi.spyOn(
+            escalationRepository,
+            'contabilizarMensagemBot',
+        );
 
         await processarMensagemRecebida(
             criarReplyInterativo('other:private-action'),
@@ -542,6 +586,10 @@ describe('processarMensagemRecebida', () => {
             { tipo: 'button', quantidade: 1 },
         );
         expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(countMessages).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({ contabilizarNaJanela: true }),
+        );
         info.mockRestore();
     });
 
@@ -550,7 +598,10 @@ describe('processarMensagemRecebida', () => {
         interactiveMocks.listarServicos.mockResolvedValue([
             criarServico(),
         ] as never);
-        interactiveMocks.buscarServico.mockResolvedValue(null);
+        vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: null,
+            dias: [],
+        });
 
         await processarMensagemRecebida(
             criarReplyInterativo('svc:c123456789012345678901234'),

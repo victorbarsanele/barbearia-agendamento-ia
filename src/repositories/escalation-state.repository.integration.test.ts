@@ -19,6 +19,7 @@ describe('PrismaEscalationStateRepository claim integration', () => {
             maxMessages: number;
             softblockMs: number;
             dailyMaxMessages: number;
+            contabilizarNaJanela: boolean;
         }> = {},
     ) {
         return {
@@ -97,6 +98,48 @@ describe('PrismaEscalationStateRepository claim integration', () => {
             resultado: 'PERMITIDO',
             janelaContador: 2,
             contadorDiario: 2,
+        });
+    });
+
+    it('counts concurrent interactive replies daily without consuming the window', async () => {
+        const repository = new PrismaEscalationStateRepository(prisma);
+        const now = new Date();
+        const clicks = await Promise.all(
+            Array.from({ length: 12 }, () =>
+                repository.contabilizarMensagemBot(
+                    PHONE,
+                    rateLimitInput(now, {
+                        contabilizarNaJanela: false,
+                        maxMessages: 1,
+                    }),
+                ),
+            ),
+        );
+
+        expect(clicks.every((result) => result.resultado === 'PERMITIDO')).toBe(
+            true,
+        );
+        expect(clicks.every((result) => result.janelaContador === 0)).toBe(
+            true,
+        );
+        const stateAfterClicks = await prisma.escalonamentoWhatsApp.findUnique({
+            where: { telefone: PHONE },
+        });
+        expect(stateAfterClicks).toMatchObject({
+            janelaInicioEm: null,
+            janelaContador: 0,
+            contadorDiario: 12,
+            bloqueadoAte: null,
+        });
+
+        const text = await repository.contabilizarMensagemBot(
+            PHONE,
+            rateLimitInput(new Date(now.getTime() + 1), { maxMessages: 1 }),
+        );
+        expect(text).toMatchObject({
+            resultado: 'PERMITIDO',
+            janelaContador: 1,
+            contadorDiario: 13,
         });
     });
 

@@ -4,11 +4,13 @@ Use defaults abaixo como comportamento do código quando variável estiver ausen
 
 ## Servidor
 
-| Variável       | Obrigatória                  | Padrão                  | Faixa/regra                                                               | Descrição                                  |
-| -------------- | ---------------------------- | ----------------------- | ------------------------------------------------------------------------- | ------------------------------------------ |
-| `DATABASE_URL` | Sim, para inicializar Prisma | Sem padrão              | URL de conexão PostgreSQL; sem validação de formato na aplicação          | Conexão do backend e dos testes com banco. |
-| `PORT`         | Não                          | `3333`                  | Convertida com `Number`; sem validação de faixa na aplicação              | Porta HTTP do backend.                     |
-| `CORS_ORIGINS` | Não                          | `http://localhost:5173` | Origens separadas por vírgula; espaços removidos e itens vazios ignorados | Allowlist de origens CORS.                 |
+| Variável                        | Obrigatória                  | Padrão                  | Faixa/regra                                                               | Descrição                                                     |
+| ------------------------------- | ---------------------------- | ----------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `DATABASE_URL`                  | Sim, para inicializar Prisma | Sem padrão              | URL de conexão PostgreSQL; sem validação de formato na aplicação          | Conexão do backend e dos testes com banco.                    |
+| `PG_POOL_IDLE_TIMEOUT_MS`       | Não                          | `300000`                | Inteiro seguro `> 0`; valor inválido usa padrão                           | Tempo ocioso antes de remover uma conexão do pool PostgreSQL. |
+| `PG_POOL_CONNECTION_TIMEOUT_MS` | Não                          | `10000`                 | Inteiro seguro `> 0`; valor inválido usa padrão                           | Tempo máximo para estabelecer uma conexão PostgreSQL.         |
+| `PORT`                          | Não                          | `3333`                  | Convertida com `Number`; sem validação de faixa na aplicação              | Porta HTTP do backend.                                        |
+| `CORS_ORIGINS`                  | Não                          | `http://localhost:5173` | Origens separadas por vírgula; espaços removidos e itens vazios ignorados | Allowlist de origens CORS.                                    |
 
 ## Autenticação
 
@@ -28,6 +30,7 @@ Use defaults abaixo como comportamento do código quando variável estiver ausen
 | `GEMINI_API_KEY`           | Para chamadas Gemini                  | Sem padrão | Sem validação de formato                                                                          | Chave principal da API Gemini.                                                                                   |
 | `GOOGLE_API_KEY`           | Não                                   | Sem padrão | Fallback usado somente quando `GEMINI_API_KEY` está ausente; não recomendado                      | Compatibilidade legada para chave Gemini. Não consta em `.env.example`.                                          |
 | `GEMINI_USAGE_LOG_ENABLED` | Não                                   | `true`     | Somente o valor exato `false` desativa                                                            | Emite uma linha JSON por chamada Gemini bem-sucedida com metadados de tokens; não registra conteúdo da mensagem. |
+| `GEMINI_HISTORY_TTL_MS`    | Não                                   | `3600000`  | Inteiro seguro `> 0`; valor inválido usa padrão                                                   | Tempo de inatividade antes de descartar o histórico de conversa Gemini.                                          |
 | `BARBER_PHONE`             | Sim quando `WHATSAPP_PROVIDER=ycloud` | Sem padrão | Obrigatória e não pode equivaler a `YCLOUD_FROM_NUMBER`; sem faixa própria adicional no validador | Destino de notificações e referência do barbeiro.                                                                |
 | `BARBER_NAME`              | Não                                   | Sem padrão | Nome trimado; sem limite explícito                                                                | Nome usado na identidade do barbeiro no prompt.                                                                  |
 | `BARBER_ALIASES`           | Não                                   | Sem padrão | Apelidos separados por vírgula; entradas vazias ignoradas                                         | Apelidos aceitos para identificar o barbeiro.                                                                    |
