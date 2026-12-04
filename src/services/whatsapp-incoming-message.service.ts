@@ -191,6 +191,22 @@ function formatarDataDaLista(data: string): string {
     return `${weekday?.charAt(0).toLocaleUpperCase('pt-BR')}${weekday?.slice(1)} ${dia}/${mes}/${ano}`;
 }
 
+function formatarDataParaHandoff(data: string): string {
+    const date = new Date(`${data}T12:00:00-03:00`);
+    const partes = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: TIME_ZONE,
+        weekday: 'long',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+    }).formatToParts(date);
+    const weekday = partes.find((parte) => parte.type === 'weekday')?.value;
+    const dia = partes.find((parte) => parte.type === 'day')?.value;
+    const mes = partes.find((parte) => parte.type === 'month')?.value;
+    const ano = partes.find((parte) => parte.type === 'year')?.value;
+    return `${dia}/${mes}/${ano} (${weekday?.toLocaleLowerCase('pt-BR')})`;
+}
+
 function montarTituloBotaoHumano(): string {
     const identidade = carregarIdentidadeBarbeiro();
     const aliasesConfigurados = (process.env.BARBER_ALIASES ?? '')
@@ -277,15 +293,17 @@ async function enviarListaServicos(
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2,
                   }).format(Number(servico.preco));
-        const sufixo = ` · R$ ${preco} · ${servico.duracaoMinutos} min`;
-        const nomeMaxLength = Math.max(1, 72 - Array.from(sufixo).length);
-        const description = `${truncarNomeComReticencias(servico.nome, nomeMaxLength)}${sufixo}`;
+        const title = truncarNomeComReticencias(servico.nome, 24);
+        const description =
+            title === servico.nome
+                ? `R$ ${preco} · ${servico.duracaoMinutos} min`
+                : truncarCaracteres(servico.nome, 72);
         return {
             id: encodeInteractiveAction({
                 type: 'service',
                 serviceId: servico.id,
             }),
-            title: truncarNomeComReticencias(servico.nome, 24),
+            title,
             description,
         };
     });
@@ -328,18 +346,14 @@ async function processarRespostaInterativa(
         action.type === 'day' ||
         action.type === 'other-date'
     ) {
-        const servico = await servicoRepository.buscarPorId(action.serviceId);
-        if (!servico) {
-            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
-            return;
-        }
-
-        if (action.type === 'service') {
-            await enviarListaDias(phone, servico);
-            return;
-        }
-
         if (action.type === 'other-date') {
+            const servico = await servicoRepository.buscarPorId(
+                action.serviceId,
+            );
+            if (!servico) {
+                await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+                return;
+            }
             await processarTextoDeCliente(
                 phone,
                 `Quero agendar: ${servico.nome}`,
@@ -350,11 +364,26 @@ async function processarRespostaInterativa(
             return;
         }
 
-        const disponibilidade = await calcularDiasDisponiveisInterativos(
-            servico,
-            `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`,
-        );
-        const dataSelecionada = `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`;
+        const dataSelecionada =
+            action.type === 'day'
+                ? `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`
+                : undefined;
+        const disponibilidade =
+            dataSelecionada === undefined
+                ? await calcularDiasDisponiveisInterativos(action.serviceId)
+                : await calcularDiasDisponiveisInterativos(
+                      action.serviceId,
+                      dataSelecionada,
+                  );
+        const servico = disponibilidade.servico;
+        if (!servico) {
+            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+            return;
+        }
+        if (action.type === 'service') {
+            await enviarListaDias(phone, servico, disponibilidade);
+            return;
+        }
         if (!disponibilidade.diaSelecionadoDisponivel) {
             await sendWhatsAppText(phone, INTERACTIVE_STALE_DAY_TEXT);
             await enviarListaDias(phone, servico, disponibilidade);
@@ -363,7 +392,7 @@ async function processarRespostaInterativa(
 
         await processarTextoDeCliente(
             phone,
-            `Quero agendar: ${servico.nome} para ${dataSelecionada}`,
+            `Quero agendar: ${servico.nome} no dia ${formatarDataParaHandoff(`${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`)}`,
             message.messageId,
             usageContext,
             true,
@@ -408,7 +437,7 @@ async function enviarListaDias(
     dados?: Awaited<ReturnType<typeof calcularDiasDisponiveisInterativos>>,
 ): Promise<void> {
     const disponibilidade =
-        dados ?? (await calcularDiasDisponiveisInterativos(servico));
+        dados ?? (await calcularDiasDisponiveisInterativos(servico.id));
     if (disponibilidade.mensagemBloqueioTotal) {
         await sendWhatsAppText(phone, disponibilidade.mensagemBloqueioTotal);
         return;
@@ -950,6 +979,9 @@ async function processarMensagemRecebidaInterno(
 ): Promise<void> {
     const { phone, text } = message;
     const isInteractiveReply = message.kind === 'interactive_reply';
+    const interactiveAction = isInteractiveReply
+        ? decodeInteractiveAction(message.interactiveReply?.replyId)
+        : null;
     const interactiveDecision = isInteractiveReply
         ? (suppliedInteractiveDecision ?? interactiveAtivoPara(phone ?? ''))
         : null;
@@ -1089,6 +1121,9 @@ async function processarMensagemRecebidaInterno(
                         maxMessages: rateLimitConfig.maxMessages,
                         softblockMs: rateLimitConfig.softblockMs,
                         dailyMaxMessages: rateLimitConfig.dailyMaxMessages,
+                        contabilizarNaJanela: !(
+                            isInteractiveReply && interactiveAction !== null
+                        ),
                     },
                 );
         }

@@ -266,8 +266,52 @@ interface ManifestarInteresseEmPacoteArgs {
 type HistoricoRole = 'user' | 'model';
 
 const conversationHistory = new Map<string, ConversaItem[]>();
+const conversationHistoryActivity = new Map<string, number>();
 const confusionStreak = new Map<string, number>();
 const noProgressStreak = new Map<string, number>();
+const DEFAULT_GEMINI_HISTORY_TTL_MS = 60 * 60 * 1000;
+const GEMINI_HISTORY_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+
+function getGeminiHistoryTtlMs(): number {
+    const configured = Number(process.env.GEMINI_HISTORY_TTL_MS);
+    return Number.isSafeInteger(configured) && configured > 0
+        ? configured
+        : DEFAULT_GEMINI_HISTORY_TTL_MS;
+}
+
+function limparHistoricoConversa(phone: string): void {
+    conversationHistory.delete(phone);
+    conversationHistoryActivity.delete(phone);
+}
+
+function limparHistoricosInativos(now = Date.now()): void {
+    const ttlMs = getGeminiHistoryTtlMs();
+    for (const [phone, lastActivity] of conversationHistoryActivity) {
+        if (now - lastActivity > ttlMs) {
+            limparHistoricoConversa(phone);
+        }
+    }
+}
+
+function obterHistoricoConversa(phone: string): ConversaItem[] {
+    const history = conversationHistory.get(phone);
+    const lastActivity = conversationHistoryActivity.get(phone);
+    if (
+        !history ||
+        lastActivity === undefined ||
+        Date.now() - lastActivity > getGeminiHistoryTtlMs()
+    ) {
+        limparHistoricoConversa(phone);
+        return [];
+    }
+    return history;
+}
+
+const conversationHistoryCleanupTimer = setInterval(
+    () => limparHistoricosInativos(),
+    GEMINI_HISTORY_CLEANUP_INTERVAL_MS,
+);
+conversationHistoryCleanupTimer.unref?.();
 type ResumoEnviadoStorePort = Pick<
     ResumoEnviadoStore,
     'registrar' | 'obterValido' | 'limpar'
@@ -284,6 +328,7 @@ type ResultadoTurnoGemini = {
     text: string;
     usouTool: boolean;
     escalonado: boolean;
+    confirmacaoBemSucedida?: boolean;
     resumoEnviado?: { mensagemCriacaoId: string };
 };
 
@@ -1597,7 +1642,7 @@ function addToHistoryByPhone(
     role: ConversaItem['role'],
     text: string,
 ): void {
-    const current = conversationHistory.get(phone) ?? [];
+    const current = obterHistoricoConversa(phone);
     current.push({ role, text });
 
     if (current.length > MAX_HISTORY_ITEMS) {
@@ -1605,6 +1650,7 @@ function addToHistoryByPhone(
     }
 
     conversationHistory.set(phone, current);
+    conversationHistoryActivity.set(phone, Date.now());
 }
 
 export function addToHistory(
@@ -1674,7 +1720,7 @@ async function apagarRascunhoAgendamento(phone: string): Promise<boolean> {
 
 export function limparMemoriaConversa(phone: string): void {
     const normalizedPhone = normalizeConversationKey(phone);
-    conversationHistory.delete(normalizedPhone);
+    limparHistoricoConversa(normalizedPhone);
     confusionStreak.delete(normalizedPhone);
     noProgressStreak.delete(normalizedPhone);
 }
@@ -1813,7 +1859,7 @@ function buildConversationContents(
     phone: string,
     incomingText: string,
 ): Array<Record<string, unknown>> {
-    const current = conversationHistory.get(phone) ?? [];
+    const current = obterHistoricoConversa(phone);
 
     const historyContents = current.map((item) => ({
         role: item.role,
@@ -2064,32 +2110,51 @@ async function carregarDadosDisponibilidade(
     };
 }
 
-async function carregarDadosDisponibilidadeNaJanela(
+interface SnapshotDisponibilidadeNaJanela {
+    configuracao: HorarioFuncionamentoConfig[];
+    dados: DadosDisponibilidade;
+    servico: Servico | null;
+}
+
+async function carregarSnapshotDisponibilidadeNaJanela(
     hoje: string,
     horizonteAte: string,
     agora: Date,
-    bloqueios: BloqueiosDisponibilidade,
-): Promise<DadosDisponibilidade> {
+    servicoId: string,
+    options: {
+        configuracaoSnapshot?: HorarioFuncionamentoConfig[];
+        bloqueiosSnapshot?: BloqueiosDisponibilidade;
+    } = {},
+): Promise<SnapshotDisponibilidadeNaJanela> {
     const inicio = dateAtMinutesInBrasilia(hoje, 0);
     const fim = dateAtMinutesInBrasilia(
         somarDiasAChaveData(horizonteAte, 1),
         0,
     );
-    const agendamentos =
-        await agendamentoRepository.listarAgendamentosAtivosNaJanela(
-            inicio,
-            fim,
-        );
+    const [configuracao, bloqueios, agendamentos, servico] = await Promise.all([
+        options.configuracaoSnapshot === undefined
+            ? carregarConfiguracao()
+            : Promise.resolve(options.configuracaoSnapshot),
+        options.bloqueiosSnapshot === undefined
+            ? bloqueioRepository.listarTodos()
+            : Promise.resolve(options.bloqueiosSnapshot),
+        agendamentoRepository.listarAgendamentosAtivosNaJanela(inicio, fim),
+        servicoRepository.buscarPorId(servicoId),
+    ]);
     const { minAntecedenciaMinutos, ofertaFolgaMinutos } =
         getAgendamentoConfig();
 
     return {
-        agendamentos,
-        bloqueios,
-        agora,
-        configuracaoAntecedencia: {
-            minAntecedenciaMinutos,
-            ofertaFolgaMinutos,
+        configuracao,
+        servico,
+        dados: {
+            agendamentos,
+            bloqueios,
+            agora,
+            configuracaoAntecedencia: {
+                minAntecedenciaMinutos,
+                ofertaFolgaMinutos,
+            },
         },
     };
 }
@@ -2212,33 +2277,44 @@ export interface DiaDisponivelInterativo {
 }
 
 export interface ResultadoDiasDisponiveisInterativos {
+    servico: Servico | null;
     dias: DiaDisponivelInterativo[];
     diaSelecionadoDisponivel?: boolean;
     mensagemBloqueioTotal?: string;
 }
 
 export async function calcularDiasDisponiveisInterativos(
-    servico: Servico,
+    servicoId: string,
     dataSelecionada?: string,
 ): Promise<ResultadoDiasDisponiveisInterativos> {
     const inicioCalculo = Date.now();
     const agora = new Date();
     const hoje = chaveDataEmBrasilia(agora);
-    const [configuracaoHorizonte, configuracao, bloqueios] = await Promise.all([
-        configuracaoAgendaRepository.obter().catch(() => ({
+    const configuracaoHorizonte = await configuracaoAgendaRepository
+        .obter()
+        .catch(() => ({
             horizonteDias: null,
             limiteAte: null,
-        })),
-        carregarConfiguracao(),
-        bloqueioRepository.listarTodos(),
-    ]);
+        }));
     const horizonteAte = calcularHorizonteAgenda(hoje, configuracaoHorizonte);
-    const dados = await carregarDadosDisponibilidadeNaJanela(
-        hoje,
-        horizonteAte,
-        agora,
-        bloqueios,
-    );
+    const { configuracao, dados, servico } =
+        await carregarSnapshotDisponibilidadeNaJanela(
+            hoje,
+            horizonteAte,
+            agora,
+            servicoId,
+        );
+    if (!servico) {
+        console.info('dias_disponiveis_calculados', {
+            duracaoMs: Date.now() - inicioCalculo,
+            agendamentosNaJanela: dados.agendamentos.length,
+            diasEncontrados: 0,
+            leituras: 5,
+            leiturasParalelas: 4,
+            houveParalelismo: true,
+        });
+        return { servico: null, dias: [] };
+    }
     const dias = buscarProximasDatasDisponiveisPuro(
         hoje,
         horizonteAte,
@@ -2286,7 +2362,7 @@ export async function calcularDiasDisponiveisInterativos(
             hoje,
             calcularDiasNoCalendario(hoje, horizonteAte),
             configuracao,
-            bloqueios,
+            dados.bloqueios,
         );
         let encontrouDiaUtil = false;
         let todosDiasUteisBloqueados = true;
@@ -2301,7 +2377,7 @@ export async function calcularDiasDisponiveisInterativos(
             }
             encontrouDiaUtil = true;
             if (
-                !calcularPeriodoBloqueado(data, configuracao, bloqueios)
+                !calcularPeriodoBloqueado(data, configuracao, dados.bloqueios)
                     .bloqueado
             ) {
                 todosDiasUteisBloqueados = false;
@@ -2340,9 +2416,13 @@ export async function calcularDiasDisponiveisInterativos(
         duracaoMs: Date.now() - inicioCalculo,
         agendamentosNaJanela: dados.agendamentos.length,
         diasEncontrados: dias.length,
+        leituras: 5,
+        leiturasParalelas: 4,
+        houveParalelismo: true,
     });
 
     return {
+        servico,
         dias,
         ...(diaSelecionadoDisponivel === undefined
             ? {}
@@ -2512,11 +2592,30 @@ async function buscarHorariosDisponiveisTool(
     let configuracao = contextoTurno?.configuracaoFuncionamento;
     let bloqueios = contextoTurno?.bloqueios;
     let guardaIndisponivel = contextoTurno?.indisponivel ?? false;
+    let snapshotDisponibilidade: SnapshotDisponibilidadeNaJanela | undefined;
 
     if (!guardaIndisponivel) {
         try {
-            configuracao ??= await carregarConfiguracao();
-            bloqueios ??= await bloqueioRepository.listarTodos();
+            snapshotDisponibilidade =
+                await carregarSnapshotDisponibilidadeNaJanela(
+                    getDateKeyInBrasilia(new Date()),
+                    horizonteAte,
+                    new Date(),
+                    servicoId,
+                    {
+                        ...(configuracao === undefined
+                            ? {}
+                            : { configuracaoSnapshot: configuracao }),
+                        ...(bloqueios === undefined
+                            ? {}
+                            : {
+                                  bloqueiosSnapshot:
+                                      bloqueios as BloqueiosDisponibilidade,
+                              }),
+                    },
+                );
+            configuracao = snapshotDisponibilidade.configuracao;
+            bloqueios = snapshotDisponibilidade.dados.bloqueios;
         } catch {
             guardaIndisponivel = true;
             console.warn(
@@ -2577,9 +2676,9 @@ async function buscarHorariosDisponiveisTool(
         ? (bloqueios as BloqueiosDisponibilidade)
         : undefined;
 
-    const servico = (await servicoRepository.listarTodos()).find(
-        (item) => item.id === servicoId,
-    );
+    const servico =
+        snapshotDisponibilidade?.servico ??
+        (await servicoRepository.buscarPorId(servicoId));
     if (!servico) {
         return resultadoBuscaSemServico(
             args.data,
@@ -2589,7 +2688,9 @@ async function buscarHorariosDisponiveisTool(
 
     configuracao ??= await carregarConfiguracao();
 
-    let dadosCalculo: DadosDisponibilidade | undefined;
+    let dadosCalculo = Array.isArray(bloqueios)
+        ? snapshotDisponibilidade?.dados
+        : undefined;
     let resultado: ResultadoCalculoDisponibilidade = {
         horarios: [],
         bloqueios: [],
@@ -2602,7 +2703,7 @@ async function buscarHorariosDisponiveisTool(
             date,
             configuracao,
             servico,
-            { bloqueiosSnapshot },
+            dadosCalculo ? { dados: dadosCalculo } : { bloqueiosSnapshot },
         );
         resultado = calculo;
         dadosCalculo = calculo.dados;
@@ -3241,6 +3342,7 @@ async function confirmarAgendamentoTool(
     if (!draft) {
         const confirmacao = recentConfirmationStore.obterValido(phone);
         if (confirmacao && confirmacao.mensagemConfirmacaoId !== messageId) {
+            limparHistoricoConversa(phone);
             logConfirmacao('ja_confirmado', via);
             return {
                 sucesso: true,
@@ -3341,6 +3443,7 @@ async function confirmarAgendamentoTool(
             mensagemConfirmacaoId: messageId,
         });
         resumoEnviadoStore.limpar(phone);
+        limparHistoricoConversa(phone);
         logConfirmacao('confirmado', via, antecedenciaMin);
         notificarBarbeiroAgendamentoUltimaHora(agendamento, dataHoraInicio);
         return {
@@ -3518,6 +3621,7 @@ async function tentarAtalhoConfirmacao(
             const resposta = `Esse agendamento já está confirmado: ${confirmacao.servicoNome}, ${confirmacao.diaSemana}, ${confirmacao.data}, ${confirmacao.hora}.`;
             logAtalho('atalho_ja_confirmado');
             await responderAtalho(remoteJid, phone, texto, resposta);
+            limparHistoricoConversa(phone);
             return true;
         }
 
@@ -3593,6 +3697,9 @@ async function tentarAtalhoConfirmacao(
     }
 
     await responderAtalho(remoteJid, phone, texto, resposta);
+    if (resultado.sucesso) {
+        limparHistoricoConversa(phone);
+    }
     return true;
 }
 
@@ -4113,7 +4220,7 @@ async function runGeminiFunctionCalling(
         userMessage,
     );
     const mensagensCliente = [
-        ...(conversationHistory.get(phone) ?? [])
+        ...obterHistoricoConversa(phone)
             .filter((item) => item.role === 'user')
             .map((item) => item.text),
         userMessage,
@@ -4122,6 +4229,7 @@ async function runGeminiFunctionCalling(
     let finalText = '';
     let usouTool = false;
     let escalonado = false;
+    let confirmacaoBemSucedida = false;
     let iteracoes = 0;
     let datasCitadasResolvidas: DataCitadaResolvida[] = [];
     const toolsChamadas: string[] = [];
@@ -4276,6 +4384,12 @@ async function runGeminiFunctionCalling(
                     contextoGuardaBloqueio,
                     usageContext.correlationId,
                 );
+                if (
+                    call.name === 'confirmarAgendamento' &&
+                    toolResponseIndicaSucesso(toolResponse)
+                ) {
+                    confirmacaoBemSucedida = true;
+                }
                 const dadosTool = dadosToolSanitizadosParaLog(
                     call,
                     toolResponse,
@@ -4339,6 +4453,7 @@ async function runGeminiFunctionCalling(
                 text: '',
                 usouTool,
                 escalonado: true,
+                confirmacaoBemSucedida,
             };
         }
 
@@ -4360,6 +4475,7 @@ async function runGeminiFunctionCalling(
                 text: fallback,
                 usouTool,
                 escalonado: false,
+                confirmacaoBemSucedida,
             };
         }
 
@@ -4373,6 +4489,7 @@ async function runGeminiFunctionCalling(
             text: finalText,
             usouTool,
             escalonado: false,
+            confirmacaoBemSucedida,
             ...(resumoEnviado && finalText.includes(resumoEnviado.resumo)
                 ? {
                       resumoEnviado: {
@@ -4584,9 +4701,17 @@ async function responderMensagemGemini(
     texto: string,
     resultado: ResultadoTurnoGemini,
 ): Promise<void> {
-    const { text: reply, usouTool, escalonado, resumoEnviado } = resultado;
+    const {
+        text: reply,
+        usouTool,
+        escalonado,
+        resumoEnviado,
+        confirmacaoBemSucedida = false,
+    } = resultado;
 
-    addToHistory(remoteJid, 'user', texto);
+    if (!confirmacaoBemSucedida) {
+        addToHistory(remoteJid, 'user', texto);
+    }
 
     if (usouTool) {
         confusionStreak.delete(phone);
@@ -4601,6 +4726,9 @@ async function responderMensagemGemini(
 
             if (streak >= CONFUSION_STREAK_LIMIT) {
                 await escalarParaHumano(remoteJid, 'confusao_explicita');
+                if (confirmacaoBemSucedida) {
+                    limparHistoricoConversa(phone);
+                }
                 return;
             }
         } else {
@@ -4611,16 +4739,24 @@ async function responderMensagemGemini(
 
             if (streakGeral >= NO_PROGRESS_SAFETY_LIMIT) {
                 await escalarParaHumano(remoteJid, 'sem_progresso');
+                if (confirmacaoBemSucedida) {
+                    limparHistoricoConversa(phone);
+                }
                 return;
             }
         }
     }
 
     if (escalonado) {
+        if (confirmacaoBemSucedida) {
+            limparHistoricoConversa(phone);
+        }
         return;
     }
 
-    addToHistory(remoteJid, 'model', reply);
+    if (!confirmacaoBemSucedida) {
+        addToHistory(remoteJid, 'model', reply);
+    }
 
     await sendWhatsAppText(remoteJid, reply);
     if (resumoEnviado) {
@@ -4628,6 +4764,9 @@ async function responderMensagemGemini(
             phone,
             resumoEnviado.mensagemCriacaoId,
         );
+    }
+    if (confirmacaoBemSucedida) {
+        limparHistoricoConversa(phone);
     }
 }
 
@@ -4644,6 +4783,8 @@ export const __testables = {
     GeminiRateLimitError,
     escalarParaHumano,
     limparMemoriaConversa,
+    buildConversationContents,
+    limparHistoricosInativos,
     registrarRespostaHumana,
     registrarRespostaHumanaIdempotente,
     obterEstadoEscalonamento,

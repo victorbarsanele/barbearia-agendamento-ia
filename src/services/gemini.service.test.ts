@@ -34,6 +34,7 @@ vi.mock('../repositories/cliente.repository', () => ({
 }));
 
 vi.mock('../repositories/servico.repository', () => ({
+    buscarPorId: vi.fn(),
     listarTodos: vi.fn(),
 }));
 
@@ -71,6 +72,7 @@ import { listarPeriodosBloqueados } from '../utils/periodos-bloqueados';
 import {
     calcularDiasDisponiveisInterativos,
     __testables,
+    addToHistory,
     classificarMidiaComprovante,
     processarMensagemWhatsapp,
     transcreverAudio,
@@ -208,6 +210,29 @@ beforeEach(() => {
     );
     vi.mocked(clienteRepository.listarTodos).mockResolvedValue([clienteBase]);
     vi.mocked(servicoRepository.listarTodos).mockResolvedValue([servicoBase]);
+    vi.mocked(servicoRepository.buscarPorId).mockImplementation(async (id) => {
+        const listarTodos = vi
+            .mocked(servicoRepository.listarTodos)
+            .getMockImplementation();
+        return (
+            (await listarTodos?.())?.find((servico) => servico.id === id) ??
+            null
+        );
+    });
+    vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([]);
+    vi.mocked(
+        agendamentoRepository.listarAgendamentosAtivosNaJanela,
+    ).mockImplementation(async (inicio, fim) => {
+        const listarTodos = vi
+            .mocked(agendamentoRepository.listarTodos)
+            .getMockImplementation();
+        return ((await listarTodos?.()) ?? []).filter(
+            (agendamento) =>
+                agendamento.status !== StatusAgendamento.CANCELADO &&
+                agendamento.dataHoraInicio < fim &&
+                agendamento.dataHoraFim > inicio,
+        ) as never;
+    });
     vi.mocked(horarioFuncionamentoRepository.listarTodos).mockResolvedValue(
         criarConfiguracoesHorario(),
     );
@@ -312,6 +337,7 @@ describe('gemini.service confirmação explícita de novo agendamento', () => {
     });
 
     it('confirma em mensagem posterior uma única vez', async () => {
+        addToHistory(phone, 'user', 'contexto anterior');
         await __testables.prepararAgendamentoTool(
             phone,
             'message-1',
@@ -330,6 +356,9 @@ describe('gemini.service confirmação explícita de novo agendamento', () => {
 
         expect(confirmed.sucesso).toBe(true);
         expect(duplicate).toMatchObject({ sucesso: true, jaConfirmado: true });
+        expect(__testables.buildConversationContents(phone, 'próxima')).toEqual(
+            [{ role: 'user', parts: [{ text: 'próxima' }] }],
+        );
         expect(agendamentoService.criar).toHaveBeenCalledOnce();
         expect(
             vi.mocked(agendamentoService.criar).mock.calls[0]?.[0],
@@ -985,7 +1014,9 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
             diaSemana: 'segunda-feira',
             horarios: ['09:00', '09:30', '10:00', '10:30'],
         });
-        expect(agendamentoRepository.listarTodos).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
         expect(bloqueioRepository.listarTodos).toHaveBeenCalledOnce();
     });
 
@@ -1011,7 +1042,9 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
             proximasDatas: [{ data: '2026-11-09', diaSemana: 'segunda-feira' }],
         });
         expect(resultado).toHaveProperty('observacao');
-        expect(agendamentoRepository.listarTodos).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
         expect(bloqueioRepository.listarTodos).toHaveBeenCalledOnce();
     });
 
@@ -1988,8 +2021,10 @@ describe('gemini.service tools de pacotes', () => {
             'Informe motivos fornecidos sem aspas, em frase natural',
         );
         expect(resultado.instrucao).toContain('Não chame buscarServicos');
-        expect(servicoRepository.listarTodos).not.toHaveBeenCalled();
-        expect(agendamentoRepository.listarTodos).not.toHaveBeenCalled();
+        expect(servicoRepository.buscarPorId).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
         expect(bloqueioRepository.listarTodos).not.toHaveBeenCalled();
     });
 
@@ -2020,8 +2055,10 @@ describe('gemini.service tools de pacotes', () => {
         await processarMensagemWhatsapp(remoteJid, 'Quero horário dia 04/11.');
 
         expect(bloqueioRepository.listarTodos).toHaveBeenCalledOnce();
-        expect(servicoRepository.listarTodos).not.toHaveBeenCalled();
-        expect(agendamentoRepository.listarTodos).not.toHaveBeenCalled();
+        expect(servicoRepository.buscarPorId).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
     });
 
     it('registra uma linha de uso por iteração do loop de tools', async () => {
@@ -2114,8 +2151,10 @@ describe('gemini.service tools de pacotes', () => {
                 'duracaoMinutos',
             ].sort(),
         );
-        expect(servicoRepository.listarTodos).toHaveBeenCalledOnce();
-        expect(agendamentoRepository.listarTodos).toHaveBeenCalledOnce();
+        expect(servicoRepository.buscarPorId).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
     });
 
     it('retorna bloqueio terminal sem previsão de retorno', async () => {
@@ -2143,8 +2182,10 @@ describe('gemini.service tools de pacotes', () => {
             motivos: [],
         });
         expect(resultado.instrucao).toContain('sem previsão de retorno');
-        expect(servicoRepository.listarTodos).not.toHaveBeenCalled();
-        expect(agendamentoRepository.listarTodos).not.toHaveBeenCalled();
+        expect(servicoRepository.buscarPorId).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
     });
 
     it('ignora motivo SO_PAINEL na resposta terminal', async () => {
@@ -2187,7 +2228,7 @@ describe('gemini.service tools de pacotes', () => {
         );
 
         expect(resultado).toHaveProperty('horarios');
-        expect(servicoRepository.listarTodos).toHaveBeenCalledOnce();
+        expect(servicoRepository.buscarPorId).toHaveBeenCalledOnce();
         expect(agendamentoRepository.listarTodos).toHaveBeenCalledOnce();
         expect(aviso).toHaveBeenCalledOnce();
         expect(JSON.stringify(aviso.mock.calls)).not.toContain('2026-11-04');
@@ -2634,7 +2675,9 @@ describe('gemini.service tools de pacotes', () => {
                 },
             }),
         ]);
-        expect(agendamentoRepository.listarTodos).toHaveBeenCalledOnce();
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledOnce();
     });
 
     it('carrega funcionamento uma vez por turno mesmo com várias iterações', async () => {
@@ -3254,7 +3297,7 @@ describe('dias disponíveis para agendamento interativo', () => {
         vi.spyOn(console, 'info').mockImplementation(() => {});
 
         const resultado = await calcularDiasDisponiveisInterativos(
-            servicoBase as never,
+            servicoBase.id,
         );
         const horizonteAte = '2026-08-10';
         const esperado = __testables
@@ -3286,6 +3329,14 @@ describe('dias disponíveis para agendamento interativo', () => {
             }));
 
         expect(resultado.dias).toEqual(esperado);
+        expect(console.info).toHaveBeenCalledWith(
+            'dias_disponiveis_calculados',
+            expect.objectContaining({
+                leituras: 5,
+                leiturasParalelas: 4,
+                houveParalelismo: true,
+            }),
+        );
         expect(
             agendamentoRepository.listarAgendamentosAtivosNaJanela,
         ).toHaveBeenCalledOnce();
@@ -3305,7 +3356,7 @@ describe('dias disponíveis para agendamento interativo', () => {
         vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
 
         const resultado = await calcularDiasDisponiveisInterativos(
-            servicoBase as never,
+            servicoBase.id,
             '2026-08-03',
         );
 
@@ -3317,5 +3368,43 @@ describe('dias disponíveis para agendamento interativo', () => {
         expect(
             agendamentoRepository.listarAgendamentosAtivosNaJanela,
         ).toHaveBeenCalledOnce();
+    });
+});
+
+describe('histórico Gemini com TTL de inatividade', () => {
+    const phone = '5511990000123';
+
+    it('descarta histórico acima do TTL ao construir o próximo turno', () => {
+        vi.stubEnv('GEMINI_HISTORY_TTL_MS', '100');
+        addToHistory(phone, 'user', 'mensagem antiga');
+        vi.advanceTimersByTime(101);
+
+        expect(
+            __testables.buildConversationContents(phone, 'mensagem nova'),
+        ).toEqual([
+            {
+                role: 'user',
+                parts: [{ text: 'mensagem nova' }],
+            },
+        ]);
+    });
+
+    it('mantém histórico com atividade dentro do TTL', () => {
+        vi.stubEnv('GEMINI_HISTORY_TTL_MS', '1000');
+        addToHistory(phone, 'user', 'mensagem recente');
+        vi.advanceTimersByTime(999);
+
+        expect(
+            __testables.buildConversationContents(phone, 'mensagem nova'),
+        ).toEqual([
+            {
+                role: 'user',
+                parts: [{ text: 'mensagem recente' }],
+            },
+            {
+                role: 'user',
+                parts: [{ text: 'mensagem nova' }],
+            },
+        ]);
     });
 });

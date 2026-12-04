@@ -647,7 +647,7 @@ describe('gemini confirmation fast path', () => {
         },
     );
 
-    it('confirma sim com rascunho e marcador, sem LLM, e grava histórico', async () => {
+    it('confirma sim com rascunho e marcador, sem LLM, e limpa histórico', async () => {
         await seedDraft();
         await seedSummary();
         const infoSpy = vi.spyOn(console, 'info');
@@ -677,8 +677,8 @@ describe('gemini confirmation fast path', () => {
             text: 'Posso ajudar com mais alguma coisa?',
         });
         await processarMensagemWhatsapp(phone, 'outra dúvida', 'message-next');
-        expect(historyTextsFromGeminiRequest()).toContain('sim');
-        expect(historyTextsFromGeminiRequest()).toContain(
+        expect(historyTextsFromGeminiRequest()).not.toContain('sim');
+        expect(historyTextsFromGeminiRequest()).not.toContain(
             'Agendamento confirmado: Corte, terça-feira, 20/10/2026, 13:00.',
         );
     });

@@ -76,6 +76,7 @@ export interface IncomingMessageRateLimitInput {
     maxMessages: number;
     softblockMs: number;
     dailyMaxMessages: number;
+    contabilizarNaJanela?: boolean;
 }
 
 export interface IncomingMessageRateLimitDecision {
@@ -418,6 +419,7 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
         input: IncomingMessageRateLimitInput,
     ): Promise<IncomingMessageRateLimitDecision> {
         const prisma = await this.getPrisma();
+        const contabilizarNaJanela = input.contabilizarNaJanela !== false;
         const janelaExpiradaAntesDe = new Date(
             input.agora.getTime() - input.windowMs,
         );
@@ -436,11 +438,15 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
                 "diaLocal", "contadorDiario", "atualizadoEm"
             )
             VALUES (
-                ${telefone}, 'BOT', ${input.agora}, 1,
+                ${telefone}, 'BOT',
+                ${contabilizarNaJanela ? input.agora : null},
+                ${contabilizarNaJanela ? 1 : 0},
                 ${input.diaLocal}, 1, ${input.agora}
             )
             ON CONFLICT ("telefone") DO UPDATE SET
                 "janelaInicioEm" = CASE
+                    WHEN NOT ${contabilizarNaJanela}
+                        THEN "escalonamentos_whatsapp"."janelaInicioEm"
                     WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
                         THEN "escalonamentos_whatsapp"."janelaInicioEm"
                     WHEN "escalonamentos_whatsapp"."janelaInicioEm" IS NULL
@@ -449,6 +455,8 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
                     ELSE "escalonamentos_whatsapp"."janelaInicioEm"
                 END,
                 "janelaContador" = CASE
+                    WHEN NOT ${contabilizarNaJanela}
+                        THEN "escalonamentos_whatsapp"."janelaContador"
                     WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
                         THEN "escalonamentos_whatsapp"."janelaContador"
                     WHEN "escalonamentos_whatsapp"."janelaInicioEm" IS NULL
@@ -463,6 +471,8 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
                     ELSE "escalonamentos_whatsapp"."contadorDiario" + 1
                 END,
                 "bloqueadoAte" = CASE
+                    WHEN NOT ${contabilizarNaJanela}
+                        THEN "escalonamentos_whatsapp"."bloqueadoAte"
                     WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
                         THEN "escalonamentos_whatsapp"."bloqueadoAte"
                     WHEN (
@@ -477,6 +487,8 @@ export class PrismaEscalationStateRepository implements EscalationStateRepositor
                     ELSE NULL
                 END,
                 "avisoLimiteEnviadoEm" = CASE
+                    WHEN NOT ${contabilizarNaJanela}
+                        THEN "escalonamentos_whatsapp"."avisoLimiteEnviadoEm"
                     WHEN "escalonamentos_whatsapp"."bloqueadoAte" > ${input.agora}
                         THEN "escalonamentos_whatsapp"."avisoLimiteEnviadoEm"
                     ELSE NULL
@@ -806,6 +818,7 @@ export class InMemoryEscalationStateRepository implements EscalationStateReposit
         telefone: string,
         input: IncomingMessageRateLimitInput,
     ): Promise<IncomingMessageRateLimitDecision> {
+        const contabilizarNaJanela = input.contabilizarNaJanela !== false;
         let state = this.states.get(telefone);
         if (state && state.estado !== EstadoEscalonamento.BOT) {
             return {
@@ -825,8 +838,8 @@ export class InMemoryEscalationStateRepository implements EscalationStateReposit
                 escaladoEm: null,
                 avisoEsperaEnviadoEm: null,
                 avisoMidiaEnviadoEm: null,
-                janelaInicioEm: input.agora,
-                janelaContador: 1,
+                janelaInicioEm: contabilizarNaJanela ? input.agora : null,
+                janelaContador: contabilizarNaJanela ? 1 : 0,
                 bloqueadoAte: null,
                 avisoLimiteEnviadoEm: null,
                 diaLocal: input.diaLocal,
@@ -840,20 +853,22 @@ export class InMemoryEscalationStateRepository implements EscalationStateReposit
             const emSoftblock = Boolean(
                 state.bloqueadoAte && state.bloqueadoAte > input.agora,
             );
-            const janelaExpirada =
-                !state.janelaInicioEm ||
-                state.janelaInicioEm.getTime() <=
-                    input.agora.getTime() - input.windowMs;
-            state.janelaContador = emSoftblock
-                ? state.janelaContador
-                : janelaExpirada
-                  ? 1
-                  : state.janelaContador + 1;
-            state.janelaInicioEm = emSoftblock
-                ? state.janelaInicioEm
-                : janelaExpirada
-                  ? input.agora
-                  : state.janelaInicioEm;
+            if (contabilizarNaJanela) {
+                const janelaExpirada =
+                    !state.janelaInicioEm ||
+                    state.janelaInicioEm.getTime() <=
+                        input.agora.getTime() - input.windowMs;
+                state.janelaContador = emSoftblock
+                    ? state.janelaContador
+                    : janelaExpirada
+                      ? 1
+                      : state.janelaContador + 1;
+                state.janelaInicioEm = emSoftblock
+                    ? state.janelaInicioEm
+                    : janelaExpirada
+                      ? input.agora
+                      : state.janelaInicioEm;
+            }
             state.contadorDiario =
                 state.diaLocal === input.diaLocal
                     ? state.contadorDiario + 1
@@ -861,7 +876,7 @@ export class InMemoryEscalationStateRepository implements EscalationStateReposit
             state.diaLocal = input.diaLocal;
             state.atualizadoEm = input.agora;
 
-            if (!emSoftblock) {
+            if (contabilizarNaJanela && !emSoftblock) {
                 state.bloqueadoAte =
                     state.janelaContador > input.maxMessages
                         ? new Date(input.agora.getTime() + input.softblockMs)
