@@ -15,6 +15,29 @@ describe('interactive action IDs', () => {
             { type: 'day', serviceId: 'c123abc', date: '20261203' },
             'dia:c123abc:20261203',
         ],
+        [
+            {
+                type: 'period',
+                serviceId: 'c123abc',
+                date: '20261203',
+                period: 't',
+            },
+            'per:c123abc:20261203:t',
+        ],
+        [
+            { type: 'slot', serviceId: 'c123abc', dateTime: '202612031430' },
+            'hor:c123abc:202612031430',
+        ],
+        [
+            {
+                type: 'more',
+                serviceId: 'c123abc',
+                date: '20261203',
+                period: 'a',
+                offset: 16,
+            },
+            'mais:c123abc:20261203:a:16',
+        ],
         [{ type: 'other-date', serviceId: 'c123abc' }, 'dia:outra:c123abc'],
     ] as const)('round-trips %s', (action, encoded) => {
         expect(encodeInteractiveAction(action)).toBe(encoded);
@@ -37,6 +60,14 @@ describe('interactive action IDs', () => {
         'dia:c123:20261203:extra',
         'dia:has space:20261203',
         'dia:unknownprefix:c123:20261203',
+        'per:c123:20260230:m',
+        'per:c123:20261203:a',
+        'hor:c123:202612032460',
+        'hor:c123:202602301200',
+        'hor:c123:2026120314xx',
+        'mais:c123:20261203:m:nope',
+        'mais:c123:20261203:m:48',
+        'mais:c123:20261203:a:01',
         'dia:outra:has space',
         `dia:${'a'.repeat(188)}:20261203`,
         `dia:outra:${'a'.repeat(191)}`,
@@ -68,6 +99,30 @@ describe('interactive action IDs', () => {
                 type: 'day',
                 serviceId: 'a'.repeat(188),
                 date: '20261203',
+            }),
+        ).toThrow('ID de serviço interativo inválido.');
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'slot',
+                serviceId: 'c123',
+                dateTime: '202612032460',
+            }),
+        ).toThrow('ID de serviço interativo inválido.');
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'period',
+                serviceId: 'a'.repeat(186),
+                date: '20261203',
+                period: 'm',
+            }),
+        ).toThrow('ID de serviço interativo inválido.');
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'more',
+                serviceId: 'c123',
+                date: '20261203',
+                period: 'a',
+                offset: 48,
             }),
         ).toThrow('ID de serviço interativo inválido.');
     });

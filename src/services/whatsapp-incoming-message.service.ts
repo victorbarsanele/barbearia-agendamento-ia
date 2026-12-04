@@ -3,10 +3,12 @@ import { formatInTimeZone } from 'date-fns-tz';
 import {
     buscarClientePorTelefoneVariantes,
     calcularDiasDisponiveisInterativos,
+    calcularHorariosDiaInterativo,
     classificarMidiaComprovante,
     escalarParaHumano,
     obterEstadoEscalonamento,
     processarMensagemWhatsapp,
+    revalidarHorarioInterativo,
     sendWhatsAppText,
     transcreverAudio,
 } from './gemini.service';
@@ -58,8 +60,18 @@ import {
 import {
     INTERACTIVE_DAY_LIST_BUTTON,
     INTERACTIVE_DAY_LIST_SECTION,
+    INTERACTIVE_MORE_SLOTS_TITLE,
     INTERACTIVE_NO_AVAILABLE_DAYS_TEXT,
+    INTERACTIVE_OTHER_DAY_DESCRIPTION,
+    INTERACTIVE_OTHER_DAY_TITLE,
+    INTERACTIVE_PERIOD_LIST_PROMPT,
+    INTERACTIVE_PERIOD_TITLES,
+    INTERACTIVE_SLOT_LIST_BUTTON,
+    INTERACTIVE_SLOT_LIST_PROMPT,
+    INTERACTIVE_SLOT_LIST_SECTION,
+    INTERACTIVE_SLOT_LOAD_FAILED_TEXT,
     INTERACTIVE_STALE_DAY_TEXT,
+    INTERACTIVE_STALE_SLOT_TEXT,
 } from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
 import type { GeminiUsageContext } from './gemini-usage';
@@ -85,6 +97,12 @@ const NO_SERVICES_TEXT =
 const SERVICE_NOT_AVAILABLE_TEXT =
     'Esse serviço não está mais disponível. Escolha outro serviço:';
 const INTERACTIVE_MENU_SENT_AT = new Map<string, number>();
+const INTERACTIVE_SLOT_PAGE_SIZE = 8;
+type InteractivePeriod = 'm' | 't' | 'n';
+type InteractivePagePeriod = InteractivePeriod | 'a';
+type HorariosDiaInterativo = Awaited<
+    ReturnType<typeof calcularHorariosDiaInterativo>
+>;
 type AudioFailureReason =
     | 'invalid_url'
     | 'http_error'
@@ -341,61 +359,111 @@ async function processarRespostaInterativa(
         return;
     }
 
-    if (
-        action.type === 'service' ||
-        action.type === 'day' ||
-        action.type === 'other-date'
-    ) {
-        if (action.type === 'other-date') {
-            const servico = await servicoRepository.buscarPorId(
+    if (action.type === 'service' || action.type === 'other-date') {
+        try {
+            const disponibilidade = await calcularDiasDisponiveisInterativos(
                 action.serviceId,
             );
-            if (!servico) {
+            if (!disponibilidade.servico) {
                 await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
                 return;
             }
-            await processarTextoDeCliente(
+            await enviarListaDias(
                 phone,
-                `Quero agendar: ${servico.nome}`,
-                message.messageId,
-                usageContext,
-                true,
+                disponibilidade.servico,
+                disponibilidade,
             );
+        } catch {
+            await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
+        }
+        return;
+    }
+
+    if (action.type === 'day') {
+        const data = `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`;
+        const disponibilidade = await calcularHorariosDiaInterativo(
+            action.serviceId,
+            data,
+        );
+        await mostrarHorariosDia(phone, disponibilidade);
+        return;
+    }
+
+    if (action.type === 'period' || action.type === 'more') {
+        const data = `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`;
+        const disponibilidade = await calcularHorariosDiaInterativo(
+            action.serviceId,
+            data,
+        );
+        if (action.type === 'period') {
+            await mostrarHorariosDia(phone, disponibilidade, action.period);
             return;
         }
+        const selecionados = filtrarHorariosPorPeriodo(
+            disponibilidade.horarios,
+            action.period,
+        );
+        if (
+            disponibilidade.status === 'snapshot_indisponivel' ||
+            !disponibilidade.servico ||
+            disponibilidade.horarios.length === 0 ||
+            selecionados.length === 0
+        ) {
+            await mostrarHorariosDia(phone, disponibilidade);
+            return;
+        }
+        if (
+            action.offset === 0 ||
+            action.offset >= selecionados.length ||
+            action.offset % INTERACTIVE_SLOT_PAGE_SIZE !== 0
+        ) {
+            await sendWhatsAppText(phone, INTERACTIVE_UNAVAILABLE_TEXT);
+            return;
+        }
+        await mostrarHorariosDia(
+            phone,
+            disponibilidade,
+            action.period,
+            action.offset,
+        );
+        return;
+    }
 
-        const dataSelecionada =
-            action.type === 'day'
-                ? `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`
-                : undefined;
-        const disponibilidade =
-            dataSelecionada === undefined
-                ? await calcularDiasDisponiveisInterativos(action.serviceId)
-                : await calcularDiasDisponiveisInterativos(
-                      action.serviceId,
-                      dataSelecionada,
-                  );
-        const servico = disponibilidade.servico;
-        if (!servico) {
+    if (action.type === 'slot') {
+        const data = `${action.dateTime.slice(0, 4)}-${action.dateTime.slice(4, 6)}-${action.dateTime.slice(6, 8)}`;
+        const horario = `${action.dateTime.slice(8, 10)}:${action.dateTime.slice(10, 12)}`;
+        const disponibilidade = await revalidarHorarioInterativo(
+            action.serviceId,
+            data,
+            horario,
+        );
+        if (disponibilidade.status === 'snapshot_indisponivel') {
+            await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
+            return;
+        }
+        if (!disponibilidade.servico) {
             await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
             return;
         }
-        if (action.type === 'service') {
-            await enviarListaDias(phone, servico, disponibilidade);
-            return;
-        }
-        if (!disponibilidade.diaSelecionadoDisponivel) {
-            await sendWhatsAppText(phone, INTERACTIVE_STALE_DAY_TEXT);
-            await enviarListaDias(phone, servico, disponibilidade);
+        if (!disponibilidade.horarioDisponivel) {
+            await sendWhatsAppText(phone, INTERACTIVE_STALE_SLOT_TEXT);
+            await mostrarHorariosDia(
+                phone,
+                disponibilidade,
+                undefined,
+                0,
+                false,
+            );
             return;
         }
 
         await processarTextoDeCliente(
             phone,
-            `Quero agendar: ${servico.nome} no dia ${formatarDataParaHandoff(`${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`)}`,
+            `Quero agendar: ${disponibilidade.servico.nome} no dia ${formatarDataParaHandoff(data)} às ${horario}`,
             message.messageId,
             usageContext,
             true,
+            disponibilidade.servico.id,
         );
         return;
     }
@@ -461,11 +529,11 @@ async function enviarListaDias(
     }));
     rows.push({
         id: encodeInteractiveAction({
-            type: 'other-date',
+            type: 'service',
             serviceId: servico.id,
         }),
-        title: 'Outra data',
-        description: 'Consulte uma data diferente',
+        title: INTERACTIVE_OTHER_DAY_TITLE,
+        description: INTERACTIVE_OTHER_DAY_DESCRIPTION,
     });
 
     await sendWhatsAppInteractive(phone, {
@@ -474,6 +542,212 @@ async function enviarListaDias(
         buttonLabel: INTERACTIVE_DAY_LIST_BUTTON,
         sectionTitle: INTERACTIVE_DAY_LIST_SECTION,
         rows,
+    });
+}
+
+function classificarHorariosPorPeriodo(
+    horarios: string[],
+): Record<InteractivePeriod, string[]> {
+    const periodos: Record<InteractivePeriod, string[]> = {
+        m: [],
+        t: [],
+        n: [],
+    };
+    for (const horario of horarios) {
+        const [hora, minuto] = horario.split(':').map(Number);
+        const minutosDoDia = hora * 60 + minuto;
+        const periodo: InteractivePeriod =
+            minutosDoDia < 12 * 60 ? 'm' : minutosDoDia < 18 * 60 ? 't' : 'n';
+        periodos[periodo].push(horario);
+    }
+    return periodos;
+}
+
+function filtrarHorariosPorPeriodo(
+    horarios: string[],
+    periodo: InteractivePagePeriod,
+): string[] {
+    return periodo === 'a'
+        ? horarios
+        : classificarHorariosPorPeriodo(horarios)[periodo];
+}
+
+function paginarHorarios(
+    horarios: string[],
+    offset: number,
+): { horarios: string[]; proximoOffset: number | null } {
+    const pagina = horarios.slice(offset, offset + INTERACTIVE_SLOT_PAGE_SIZE);
+    const proximoOffset =
+        offset + pagina.length < horarios.length
+            ? offset + INTERACTIVE_SLOT_PAGE_SIZE
+            : null;
+    return { horarios: pagina, proximoOffset };
+}
+
+function formatarHorarioFim(horario: string, duracaoMinutos: number): string {
+    const [hora, minuto] = horario.split(':').map(Number);
+    const fim = hora * 60 + minuto + duracaoMinutos;
+    return `${String(Math.floor(fim / 60)).padStart(2, '0')}:${String(fim % 60).padStart(2, '0')}`;
+}
+
+async function atualizarListaDias(
+    phone: string,
+    servicoId: string,
+): Promise<void> {
+    try {
+        const disponibilidade =
+            await calcularDiasDisponiveisInterativos(servicoId);
+        if (!disponibilidade.servico) {
+            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+            return;
+        }
+        await enviarListaDias(phone, disponibilidade.servico, disponibilidade);
+    } catch {
+        await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
+    }
+}
+
+async function enviarListaHorarios(
+    phone: string,
+    disponibilidade: HorariosDiaInterativo,
+    horarios: string[],
+    periodo: InteractivePagePeriod,
+    offset = 0,
+): Promise<void> {
+    const servico = disponibilidade.servico;
+    if (!servico) {
+        await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+        return;
+    }
+
+    const pagina = paginarHorarios(horarios, offset);
+    const rows = pagina.horarios.map((horario) => ({
+        id: encodeInteractiveAction({
+            type: 'slot',
+            serviceId: servico.id,
+            dateTime: `${disponibilidade.data.replaceAll('-', '')}${horario.replace(':', '')}`,
+        }),
+        title: horario,
+        description: `até ${formatarHorarioFim(horario, servico.duracaoMinutos)}`,
+    }));
+    if (pagina.proximoOffset !== null) {
+        rows.push({
+            id: encodeInteractiveAction({
+                type: 'more',
+                serviceId: servico.id,
+                date: disponibilidade.data.replaceAll('-', ''),
+                period: periodo,
+                offset: pagina.proximoOffset,
+            }),
+            title: INTERACTIVE_MORE_SLOTS_TITLE,
+            description: '',
+        });
+    }
+    rows.push({
+        id: encodeInteractiveAction({
+            type: 'service',
+            serviceId: servico.id,
+        }),
+        title: INTERACTIVE_OTHER_DAY_TITLE,
+        description: INTERACTIVE_OTHER_DAY_DESCRIPTION,
+    });
+
+    await sendWhatsAppInteractive(phone, {
+        type: 'list',
+        body: `${INTERACTIVE_SLOT_LIST_PROMPT} ${servico.nome} em ${formatarDataDaLista(disponibilidade.data)}:`,
+        buttonLabel: INTERACTIVE_SLOT_LIST_BUTTON,
+        sectionTitle: INTERACTIVE_SLOT_LIST_SECTION,
+        rows,
+    });
+}
+
+async function mostrarHorariosDia(
+    phone: string,
+    disponibilidade: HorariosDiaInterativo,
+    periodoSolicitado?: InteractivePagePeriod,
+    offset = 0,
+    avisarDiaEsgotado = true,
+): Promise<void> {
+    if (disponibilidade.status === 'snapshot_indisponivel') {
+        await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
+        return;
+    }
+    if (!disponibilidade.servico) {
+        await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+        return;
+    }
+    if (disponibilidade.horarios.length === 0) {
+        if (avisarDiaEsgotado) {
+            await sendWhatsAppText(phone, INTERACTIVE_STALE_DAY_TEXT);
+        }
+        await atualizarListaDias(phone, disponibilidade.servico.id);
+        return;
+    }
+
+    const periodos = classificarHorariosPorPeriodo(disponibilidade.horarios);
+    if (periodoSolicitado !== undefined) {
+        const selecionados = filtrarHorariosPorPeriodo(
+            disponibilidade.horarios,
+            periodoSolicitado,
+        );
+        if (selecionados.length === 0) {
+            await mostrarHorariosDia(phone, disponibilidade);
+            return;
+        }
+        if (
+            offset < 0 ||
+            offset >= selecionados.length ||
+            offset % INTERACTIVE_SLOT_PAGE_SIZE !== 0
+        ) {
+            await sendWhatsAppText(phone, INTERACTIVE_UNAVAILABLE_TEXT);
+            return;
+        }
+        await enviarListaHorarios(
+            phone,
+            disponibilidade,
+            selecionados,
+            periodoSolicitado,
+            offset,
+        );
+        return;
+    }
+
+    if (disponibilidade.horarios.length <= 9) {
+        await enviarListaHorarios(
+            phone,
+            disponibilidade,
+            disponibilidade.horarios,
+            'a',
+        );
+        return;
+    }
+
+    const periodosDisponiveis = (
+        Object.keys(INTERACTIVE_PERIOD_TITLES) as InteractivePeriod[]
+    ).filter((periodo) => periodos[periodo].length > 0);
+    if (periodosDisponiveis.length === 1) {
+        const periodo = periodosDisponiveis[0]!;
+        await enviarListaHorarios(
+            phone,
+            disponibilidade,
+            periodos[periodo],
+            periodo,
+        );
+        return;
+    }
+
+    await sendWhatsAppInteractive(phone, {
+        type: 'buttons',
+        body: `${INTERACTIVE_PERIOD_LIST_PROMPT} ${disponibilidade.servico.nome} em ${formatarDataDaLista(disponibilidade.data)}:`,
+        buttons: periodosDisponiveis.map((periodo) => ({
+            id: encodeInteractiveAction({
+                type: 'period',
+                serviceId: disponibilidade.servico!.id,
+                date: disponibilidade.data.replaceAll('-', ''),
+                period: periodo,
+            }),
+            title: INTERACTIVE_PERIOD_TITLES[periodo],
+        })),
     });
 }
 
@@ -937,6 +1211,7 @@ async function processarTextoDeCliente(
     messageId: string | null,
     usageContext: GeminiUsageContext,
     prefiltersPassed = false,
+    servicoIdHandoff?: string,
 ): Promise<void> {
     if (!prefiltersPassed) {
         const estado = await obterEstadoEscalonamento(phone);
@@ -970,6 +1245,16 @@ async function processarTextoDeCliente(
         return;
     }
 
+    if (servicoIdHandoff) {
+        await processarMensagemWhatsapp(
+            phone,
+            text,
+            messageId,
+            usageContext,
+            servicoIdHandoff,
+        );
+        return;
+    }
     await processarMensagemWhatsapp(phone, text, messageId, usageContext);
 }
 
@@ -1260,3 +1545,9 @@ export function processarMensagemRecebida(
         }
     });
 }
+
+export const __testables = {
+    classificarHorariosPorPeriodo,
+    filtrarHorariosPorPeriodo,
+    paginarHorarios,
+};

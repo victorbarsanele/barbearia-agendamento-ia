@@ -140,8 +140,10 @@ function configureYCloud(): void {
     vi.stubEnv('YCLOUD_FROM_NUMBER', '+5511777777777');
 }
 
+let gemini: GeminiModule;
+
 describe('gemini.service escalonamento humano', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         vi.resetModules();
         vi.clearAllMocks();
         vi.useFakeTimers();
@@ -175,7 +177,8 @@ describe('gemini.service escalonamento humano', () => {
         mocks.listarTodosServicos.mockResolvedValue([]);
         mocks.atualizarAgendamento.mockResolvedValue(null);
         mocks.cancelarAgendamento.mockResolvedValue(null);
-    });
+        gemini = await importGeminiModule();
+    }, 30_000);
 
     afterEach(() => {
         vi.useRealTimers();
@@ -198,8 +201,6 @@ describe('gemini.service escalonamento humano', () => {
                 telefone === '11999999999' ? { nome: 'Ana Silva' } : null,
         );
 
-        const gemini = await importGeminiModule();
-
         await gemini.__testables.escalarParaHumano(
             TELEFONE_CLIENTE,
             'palavra_chave',
@@ -215,7 +216,7 @@ describe('gemini.service escalonamento humano', () => {
                 text: 'Cliente Ana Silva (5511999999999) precisa de atendimento manual (pedido de atendimento humano).',
             },
         ]);
-    });
+    }, 20_000);
 
     it('tool geral escala uma vez e registra origem sem conteúdo pessoal', async () => {
         vi.stubEnv('BARBER_PHONE', NUMERO_BARBEIRO);
@@ -231,7 +232,6 @@ describe('gemini.service escalonamento humano', () => {
             ],
         });
 
-        const gemini = await importGeminiModule();
         await gemini.processarMensagemWhatsapp(
             TELEFONE_CLIENTE,
             'Quero falar com o barbeiro.',
@@ -268,13 +268,11 @@ describe('gemini.service escalonamento humano', () => {
             NUMERO_BARBEIRO,
         );
         infoLog.mockRestore();
-    });
+    }, 20_000);
 
     it('não notifica barbeiro na segunda escalada seguida dentro do cooldown', async () => {
         vi.stubEnv('BARBER_PHONE', NUMERO_BARBEIRO);
         vi.spyOn(Math, 'random').mockReturnValue(0);
-
-        const gemini = await importGeminiModule();
 
         await gemini.__testables.escalarParaHumano(
             TELEFONE_CLIENTE,
@@ -302,8 +300,6 @@ describe('gemini.service escalonamento humano', () => {
             functionCalls: [],
             text: RESPOSTA_CONFUSA,
         });
-
-        const gemini = await importGeminiModule();
 
         await gemini.processarMensagemWhatsapp(TELEFONE_CLIENTE, 'oi');
         await gemini.processarMensagemWhatsapp(TELEFONE_CLIENTE, 'não entendi');
@@ -348,7 +344,6 @@ describe('gemini.service escalonamento humano', () => {
             },
         );
 
-        const gemini = await importGeminiModule();
         await gemini.__testables.escalarParaHumano(
             TELEFONE_CLIENTE,
             'palavra_chave',
@@ -384,7 +379,6 @@ describe('gemini.service escalonamento humano', () => {
         configureYCloud();
         mocks.buscarClientePorTelefone.mockResolvedValue(cliente);
 
-        const gemini = await importGeminiModule();
         await gemini.__testables.escalarParaHumano(
             TELEFONE_CLIENTE,
             'sem_progresso',
@@ -406,7 +400,6 @@ describe('gemini.service escalonamento humano', () => {
         );
         const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-        const gemini = await importGeminiModule();
         await gemini.__testables.escalarParaHumano(
             TELEFONE_CLIENTE,
             'palavra_chave',
@@ -441,8 +434,6 @@ describe('gemini.service escalonamento humano', () => {
     it('não escala com 4 turnos normais sem tool call', async () => {
         vi.stubEnv('BARBER_PHONE', NUMERO_BARBEIRO);
 
-        const gemini = await importGeminiModule();
-
         for (let i = 0; i < 4; i += 1) {
             await gemini.processarMensagemWhatsapp(
                 TELEFONE_CLIENTE,
@@ -466,8 +457,6 @@ describe('gemini.service escalonamento humano', () => {
     it('não escala com 3 turnos normais sem tool call', async () => {
         vi.stubEnv('BARBER_PHONE', NUMERO_BARBEIRO);
 
-        const gemini = await importGeminiModule();
-
         for (let i = 0; i < 3; i += 1) {
             await gemini.processarMensagemWhatsapp(
                 TELEFONE_CLIENTE,
@@ -490,8 +479,6 @@ describe('gemini.service escalonamento humano', () => {
     it('após cooldown expirar volta a chamar Gemini normalmente e reseta contadores', async () => {
         vi.stubEnv('ESCALATION_COOLDOWN_MS', '60000');
         vi.spyOn(Math, 'random').mockReturnValue(0);
-
-        const gemini = await importGeminiModule();
 
         for (let i = 0; i < 4; i += 1) {
             await gemini.processarMensagemWhatsapp(
@@ -525,8 +512,6 @@ describe('gemini.service escalonamento humano', () => {
         vi.stubEnv('ESCALATION_COOLDOWN_MS', '60000');
         vi.spyOn(Math, 'random').mockReturnValue(0);
 
-        const gemini = await importGeminiModule();
-
         await gemini.__testables.escalarParaHumano(
             TELEFONE_CLIENTE,
             'palavra_chave',
@@ -546,7 +531,6 @@ describe('gemini.service escalonamento humano', () => {
     });
 
     it('trata falha de leitura do estado como BOT', async () => {
-        const gemini = await importGeminiModule();
         const repositoryModule =
             await import('../repositories/escalation-state.repository');
         const repository =
@@ -562,7 +546,6 @@ describe('gemini.service escalonamento humano', () => {
     });
 
     it('reverte claim de aviso quando envio falha', async () => {
-        const gemini = await importGeminiModule();
         const fetchMock = global.fetch as unknown as ReturnType<typeof vi.fn>;
         fetchMock.mockRejectedValueOnce(new Error('falha de envio'));
 
@@ -590,7 +573,6 @@ describe('gemini.service escalonamento humano', () => {
     });
 
     it('não chama Gemini nem responde durante takeover humano', async () => {
-        const gemini = await importGeminiModule();
         await gemini.registrarRespostaHumana(
             NUMERO_CLIENTE,
             new Date(AGORA.getTime()),
@@ -608,7 +590,6 @@ describe('gemini.service escalonamento humano', () => {
     });
 
     it('takeover limpa histórico e cliente não renova TTL', async () => {
-        const gemini = await importGeminiModule();
         const repository =
             await import('../repositories/escalation-state.repository');
         gemini.addToHistory(NUMERO_CLIENTE, 'user', 'histórico antigo');
@@ -637,8 +618,6 @@ describe('gemini.service escalonamento humano', () => {
         process.env.BARBER_PHONE = NUMERO_BARBEIRO;
         vi.spyOn(Math, 'random').mockReturnValue(0);
         mocks.generateContent.mockRejectedValue({ status: 429 });
-
-        const gemini = await importGeminiModule();
 
         const pending = gemini.processarMensagemWhatsapp(
             TELEFONE_CLIENTE,

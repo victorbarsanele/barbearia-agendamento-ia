@@ -2368,6 +2368,65 @@ describe('gemini.service tools de pacotes', () => {
         );
     });
 
+    it('keeps slot handoff context in system instruction and out of history', async () => {
+        prepararGemini();
+        const handoffPhone = '5511999999821@s.whatsapp.net';
+        const serviceId = 'servico-resolvido-123';
+        const handoffText =
+            'Quero agendar: Corte masculino no dia 22/07/2026 (quarta-feira) às 14:30';
+        geminiMocks.generateContent.mockResolvedValueOnce({
+            text: 'Qual é seu nome completo?',
+        });
+
+        await processarMensagemWhatsapp(
+            handoffPhone,
+            handoffText,
+            'slot-click-1',
+            undefined,
+            serviceId,
+        );
+
+        const request = geminiMocks.generateContent.mock.calls[0]?.[0] as {
+            config: { systemInstruction: string };
+            contents: unknown;
+        };
+        expect(request.config.systemInstruction).toContain(
+            `servicoId="${serviceId}"`,
+        );
+        expect(request.config.systemInstruction).toContain(
+            'sem chamar buscarServicos nem buscarHorariosDisponiveis',
+        );
+        expect(request.config.systemInstruction).toContain(
+            'Antes de sugerir horários, chame a função buscarServicos.',
+        );
+        expect(JSON.stringify(request.contents)).toContain(handoffText);
+        expect(JSON.stringify(request.contents)).not.toContain(serviceId);
+        expect(
+            JSON.stringify(
+                __testables.buildConversationContents(
+                    handoffPhone,
+                    'outra mensagem',
+                ),
+            ),
+        ).not.toContain(serviceId);
+    });
+
+    it('omits slot handoff context on regular Gemini turns', async () => {
+        prepararGemini();
+        geminiMocks.generateContent.mockResolvedValueOnce({
+            text: 'Como posso ajudar?',
+        });
+
+        await processarMensagemWhatsapp(remoteJid, 'Oi');
+
+        const request = geminiMocks.generateContent.mock.calls[0]?.[0] as {
+            config: { systemInstruction: string };
+        };
+        expect(request.config.systemInstruction).not.toContain(
+            'Handoff interativo de horário escolhido:',
+        );
+    });
+
     it('registra argumentos de data sanitizados no log do turno', async () => {
         prepararGemini();
         vi.setSystemTime(new Date('2026-11-20T23:54:00Z'));
@@ -3368,6 +3427,173 @@ describe('dias disponíveis para agendamento interativo', () => {
         expect(
             agendamentoRepository.listarAgendamentosAtivosNaJanela,
         ).toHaveBeenCalledOnce();
+    });
+
+    it('calculates one day from the shared offer rules and one local-day window', async () => {
+        const bookings = [
+            {
+                status: StatusAgendamento.AGENDADO,
+                dataHoraInicio: new Date('2026-07-22T10:00:00-03:00'),
+                dataHoraFim: new Date('2026-07-22T10:30:00-03:00'),
+            },
+        ];
+        vi.mocked(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).mockResolvedValue(bookings as never);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        const resultado = await __testables.calcularHorariosDiaInterativo(
+            servicoBase.id,
+            '2026-07-22',
+        );
+
+        expect(resultado.status).toBe('ok');
+        expect(resultado.horarios).not.toContain('10:00');
+        expect(resultado.horarios).toEqual(
+            __testables.calcularHorariosDoDiaPuro(
+                '2026-07-22',
+                new Date('2026-07-22T12:00:00-03:00'),
+                criarConfiguracoesHorario(),
+                servicoBase,
+                {
+                    agendamentos: bookings as never,
+                    bloqueios: [],
+                    agora: new Date('2026-07-21T12:00:00Z'),
+                    configuracaoAntecedencia: {
+                        minAntecedenciaMinutos: 60,
+                        ofertaFolgaMinutos: 0,
+                    },
+                },
+            ),
+        );
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledWith(
+            new Date('2026-07-22T00:00:00-03:00'),
+            new Date('2026-07-23T00:00:00-03:00'),
+        );
+        expect(info).toHaveBeenCalledWith(
+            'horarios_calculados',
+            expect.objectContaining({
+                duracaoMs: expect.any(Number),
+                agendamentosNaJanela: 1,
+                horarios: resultado.horarios.length,
+            }),
+        );
+        expect(JSON.stringify(info.mock.calls)).not.toContain('5511');
+    });
+
+    it('fails closed if any one-day snapshot read fails', async () => {
+        vi.mocked(bloqueioRepository.listarTodos).mockRejectedValueOnce(
+            new Error('snapshot unavailable'),
+        );
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const resultado = await __testables.calcularHorariosDiaInterativo(
+            servicoBase.id,
+            '2026-07-22',
+        );
+
+        expect(resultado).toMatchObject({
+            status: 'snapshot_indisponivel',
+            horarios: [],
+        });
+        expect(warn).toHaveBeenCalledWith(
+            'horarios_calculados',
+            expect.objectContaining({
+                duracaoMs: expect.any(Number),
+                agendamentosNaJanela: null,
+                horarios: 0,
+                falhaSnapshot: true,
+            }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(
+            'snapshot unavailable',
+        );
+    });
+
+    it.each([
+        ['appointment overlap', '2026-07-22', '10:00'],
+        ['off-grid time', '2026-07-22', '10:15'],
+        ['minimum lead time', '2026-07-21', '09:30'],
+        ['closed day', '2026-07-26', '10:00'],
+    ])(
+        'rejects a slot outside the current offer: %s',
+        async (_case, data, time) => {
+            if (time === '10:00' && data === '2026-07-22') {
+                vi.mocked(
+                    agendamentoRepository.listarAgendamentosAtivosNaJanela,
+                ).mockResolvedValueOnce([
+                    {
+                        status: StatusAgendamento.AGENDADO,
+                        dataHoraInicio: new Date(`${data}T10:00:00-03:00`),
+                        dataHoraFim: new Date(`${data}T10:30:00-03:00`),
+                    },
+                ] as never);
+            }
+
+            const resultado = await __testables.revalidarHorarioInterativo(
+                servicoBase.id,
+                data,
+                time,
+            );
+
+            expect(resultado.horarioDisponivel).toBe(false);
+            expect(
+                agendamentoService.validarDisponibilidade,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it('rejects a slot covered by an administrative block', async () => {
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValueOnce([
+            {
+                id: 'block-1',
+                dataHoraInicio: new Date('2026-07-22T10:00:00-03:00'),
+                dataHoraFim: new Date('2026-07-22T11:00:00-03:00'),
+                motivo: 'Privado',
+                escopo: 'TODOS',
+                recorrencia: 'PONTUAL',
+                diaSemana: null,
+                horaInicioMinutos: null,
+                horaFimMinutos: null,
+                createdAt: new Date('2026-07-20T00:00:00Z'),
+            },
+        ] as never);
+
+        const resultado = await __testables.revalidarHorarioInterativo(
+            servicoBase.id,
+            '2026-07-22',
+            '10:00',
+        );
+
+        expect(resultado.horarioDisponivel).toBe(false);
+        expect(
+            agendamentoService.validarDisponibilidade,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('validates a selected offer using the local wall-clock value', async () => {
+        vi.mocked(agendamentoService.validarDisponibilidade).mockResolvedValue({
+            dataHoraInicio: new Date('2026-07-22T10:00:00-03:00'),
+            dataHoraFim: new Date('2026-07-22T10:30:00-03:00'),
+        });
+
+        const resultado = await __testables.revalidarHorarioInterativo(
+            servicoBase.id,
+            '2026-07-22',
+            '10:00',
+        );
+
+        expect(resultado.horarioDisponivel).toBe(true);
+        expect(agendamentoService.validarDisponibilidade).toHaveBeenCalledWith(
+            '2026-07-22T10:00:00',
+            30,
+            false,
+            false,
+            'GEMINI',
+        );
     });
 });
 
