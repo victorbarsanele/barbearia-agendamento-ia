@@ -4,7 +4,21 @@ export type DecodedInteractiveAction =
     | { type: 'menu'; action: InteractiveMenuAction }
     | { type: 'service'; serviceId: string }
     | { type: 'day'; serviceId: string; date: string }
-    | { type: 'other-date'; serviceId: string };
+    | { type: 'other-date'; serviceId: string }
+    | {
+          type: 'period';
+          serviceId: string;
+          date: string;
+          period: 'm' | 't' | 'n';
+      }
+    | { type: 'slot'; serviceId: string; dateTime: string }
+    | {
+          type: 'more';
+          serviceId: string;
+          date: string;
+          period: 'm' | 't' | 'n' | 'a';
+          offset: number;
+      };
 
 const MAX_INTERACTIVE_ID_LENGTH = 200;
 const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
@@ -14,6 +28,9 @@ const MENU_ACTIONS = new Set<InteractiveMenuAction>([
     'humano',
     'outro',
 ]);
+const PERIOD_CODES = new Set(['m', 't', 'n']);
+const MORE_PERIOD_CODES = new Set(['m', 't', 'n', 'a']);
+const MAX_INTERACTIVE_OFFSET = 47;
 
 function validServiceId(value: string): boolean {
     return (
@@ -43,6 +60,25 @@ function validDate(value: string): boolean {
         date.getUTCMonth() === month - 1 &&
         date.getUTCDate() === day
     );
+}
+
+function validDateTime(value: string): boolean {
+    if (!/^\d{12}$/u.test(value) || !validDate(value.slice(0, 8))) {
+        return false;
+    }
+    const hour = Number(value.slice(8, 10));
+    const minute = Number(value.slice(10, 12));
+    return hour <= 23 && minute <= 59;
+}
+
+function validOffset(value: string): number | null {
+    if (!/^(0|[1-9]\d*)$/u.test(value)) {
+        return null;
+    }
+    const offset = Number(value);
+    return Number.isSafeInteger(offset) && offset <= MAX_INTERACTIVE_OFFSET
+        ? offset
+        : null;
 }
 
 function validServiceIdForPrefix(serviceId: string, prefix: string): boolean {
@@ -75,6 +111,47 @@ export function encodeInteractiveAction(
             throw new Error('ID de serviço interativo inválido.');
         }
         return `dia:outra:${action.serviceId}`;
+    }
+
+    if (action.type === 'period') {
+        const encoded = `per:${action.serviceId}:${action.date}:${action.period}`;
+        if (
+            !validServiceIdForPrefix(action.serviceId, 'per:') ||
+            !validDate(action.date) ||
+            !PERIOD_CODES.has(action.period) ||
+            encoded.length > MAX_INTERACTIVE_ID_LENGTH
+        ) {
+            throw new Error('ID de serviço interativo inválido.');
+        }
+        return encoded;
+    }
+
+    if (action.type === 'slot') {
+        const encoded = `hor:${action.serviceId}:${action.dateTime}`;
+        if (
+            !validServiceIdForPrefix(action.serviceId, 'hor:') ||
+            !validDateTime(action.dateTime) ||
+            encoded.length > MAX_INTERACTIVE_ID_LENGTH
+        ) {
+            throw new Error('ID de serviço interativo inválido.');
+        }
+        return encoded;
+    }
+
+    if (action.type === 'more') {
+        const encoded = `mais:${action.serviceId}:${action.date}:${action.period}:${action.offset}`;
+        if (
+            !validServiceIdForPrefix(action.serviceId, 'mais:') ||
+            !validDate(action.date) ||
+            !MORE_PERIOD_CODES.has(action.period) ||
+            !Number.isSafeInteger(action.offset) ||
+            action.offset < 0 ||
+            action.offset > MAX_INTERACTIVE_OFFSET ||
+            encoded.length > MAX_INTERACTIVE_ID_LENGTH
+        ) {
+            throw new Error('ID de serviço interativo inválido.');
+        }
+        return encoded;
     }
 
     if (
@@ -131,6 +208,60 @@ export function decodeInteractiveAction(
             return null;
         }
         return { type: 'day', serviceId, date };
+    }
+
+    if (value.startsWith('per:')) {
+        const parts = value.slice('per:'.length).split(':');
+        const [serviceId, date, period] = parts;
+        if (
+            parts.length !== 3 ||
+            !validServiceIdForPrefix(serviceId, 'per:') ||
+            !validDate(date) ||
+            !PERIOD_CODES.has(period)
+        ) {
+            return null;
+        }
+        return {
+            type: 'period',
+            serviceId,
+            date,
+            period: period as 'm' | 't' | 'n',
+        };
+    }
+
+    if (value.startsWith('hor:')) {
+        const parts = value.slice('hor:'.length).split(':');
+        const [serviceId, dateTime] = parts;
+        if (
+            parts.length !== 2 ||
+            !validServiceIdForPrefix(serviceId, 'hor:') ||
+            !validDateTime(dateTime)
+        ) {
+            return null;
+        }
+        return { type: 'slot', serviceId, dateTime };
+    }
+
+    if (value.startsWith('mais:')) {
+        const parts = value.slice('mais:'.length).split(':');
+        const [serviceId, date, period, offsetText] = parts;
+        const offset = validOffset(offsetText);
+        if (
+            parts.length !== 4 ||
+            !validServiceIdForPrefix(serviceId, 'mais:') ||
+            !validDate(date) ||
+            !MORE_PERIOD_CODES.has(period) ||
+            offset === null
+        ) {
+            return null;
+        }
+        return {
+            type: 'more',
+            serviceId,
+            date,
+            period: period as 'm' | 't' | 'n' | 'a',
+            offset,
+        };
     }
 
     return null;

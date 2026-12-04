@@ -2283,6 +2283,147 @@ export interface ResultadoDiasDisponiveisInterativos {
     mensagemBloqueioTotal?: string;
 }
 
+export interface ResultadoHorariosDiaInterativo {
+    status:
+        | 'ok'
+        | 'servico_indisponivel'
+        | 'snapshot_indisponivel'
+        | 'data_invalida';
+    servico: Awaited<ReturnType<typeof servicoRepository.buscarPorId>>;
+    data: string;
+    horarios: string[];
+}
+
+export function calcularHorariosDoDiaPuro(
+    data: string,
+    date: Date,
+    configuracao: HorarioFuncionamentoConfig[],
+    servico: ServicoParaDisponibilidade,
+    dados: DadosDisponibilidade,
+): string[] {
+    if (!isWorkingDay(configuracao, date)) {
+        return [];
+    }
+
+    return calcularHorariosDisponiveisParaData(
+        data,
+        date,
+        configuracao,
+        servico,
+        dados.agendamentos,
+        dados.bloqueios,
+        dados.agora,
+        dados.configuracaoAntecedencia,
+    ).horarios;
+}
+
+export async function calcularHorariosDiaInterativo(
+    servicoId: string,
+    data: string,
+): Promise<ResultadoHorariosDiaInterativo> {
+    const inicioCalculo = Date.now();
+    const agora = new Date();
+    const hoje = chaveDataEmBrasilia(agora);
+    const date = parseDateOnly(data);
+    if (!date) {
+        return {
+            status: 'data_invalida',
+            servico: null,
+            data,
+            horarios: [],
+        };
+    }
+
+    try {
+        const [configuracaoHorizonte, snapshot] = await Promise.all([
+            configuracaoAgendaRepository.obter().catch(() => ({
+                horizonteDias: null,
+                limiteAte: null,
+            })),
+            carregarSnapshotDisponibilidadeNaJanela(
+                data,
+                data,
+                agora,
+                servicoId,
+            ),
+        ]);
+        const servico = snapshot.servico;
+        const dentroDoHorizonte =
+            data >= hoje &&
+            data <= calcularHorizonteAgenda(hoje, configuracaoHorizonte);
+        const horarios =
+            servico && dentroDoHorizonte
+                ? calcularHorariosDoDiaPuro(
+                      data,
+                      date,
+                      snapshot.configuracao,
+                      servico,
+                      snapshot.dados,
+                  )
+                : [];
+
+        console.info('horarios_calculados', {
+            duracaoMs: Date.now() - inicioCalculo,
+            agendamentosNaJanela: snapshot.dados.agendamentos.length,
+            horarios: horarios.length,
+        });
+
+        return {
+            status: servico ? 'ok' : 'servico_indisponivel',
+            servico,
+            data,
+            horarios,
+        };
+    } catch (error) {
+        console.warn('horarios_calculados', {
+            duracaoMs: Date.now() - inicioCalculo,
+            agendamentosNaJanela: null,
+            horarios: 0,
+            falhaSnapshot: true,
+            tipoErro: error instanceof Error ? error.name : typeof error,
+        });
+        return {
+            status: 'snapshot_indisponivel',
+            servico: null,
+            data,
+            horarios: [],
+        };
+    }
+}
+
+export async function revalidarHorarioInterativo(
+    servicoId: string,
+    data: string,
+    horario: string,
+): Promise<ResultadoHorariosDiaInterativo & { horarioDisponivel: boolean }> {
+    const resultado = await calcularHorariosDiaInterativo(servicoId, data);
+    if (
+        resultado.status !== 'ok' ||
+        !resultado.servico ||
+        !resultado.horarios.includes(horario)
+    ) {
+        return { ...resultado, horarioDisponivel: false };
+    }
+
+    try {
+        await agendamentoService.validarDisponibilidade(
+            `${data}T${horario}:00`,
+            resultado.servico.duracaoMinutos,
+            resultado.servico.permiteExtensaoFechamento,
+            false,
+            'GEMINI',
+        );
+        return { ...resultado, horarioDisponivel: true };
+    } catch {
+        const atualizado = await calcularHorariosDiaInterativo(servicoId, data);
+        return {
+            ...atualizado,
+            horarios: atualizado.horarios.filter((slot) => slot !== horario),
+            horarioDisponivel: false,
+        };
+    }
+}
+
 export async function calcularDiasDisponiveisInterativos(
     servicoId: string,
     dataSelecionada?: string,
@@ -4515,6 +4656,7 @@ export async function processarMensagemWhatsapp(
     texto: string,
     messageId: string | null = null,
     usageContext?: GeminiUsageContext,
+    servicoIdHandoff?: string,
 ): Promise<void> {
     try {
         const phone = normalizeConversationKey(remoteJid);
@@ -4522,6 +4664,9 @@ export async function processarMensagemWhatsapp(
             origem: 'texto',
             correlationId: randomUUID(),
         };
+        const contextoHandoff = servicoIdHandoff?.match(/^[A-Za-z0-9_-]+$/u)
+            ? `Handoff interativo de horário escolhido: servicoId="${servicoIdHandoff}"; serviço, data e horário já foram resolvidos pelo backend. Use este servicoId exato em prepararAgendamento sem chamar buscarServicos nem buscarHorariosDisponiveis. Pergunte o nome completo antes de preparar o agendamento.`
+            : undefined;
 
         const estado = await obterEstadoEscalonamento(phone);
         if (estado?.estado === EstadoEscalonamento.BOT && estado.escaladoEm) {
@@ -4644,7 +4789,7 @@ export async function processarMensagemWhatsapp(
                 remoteJid,
                 texto,
                 messageId,
-                [contextoRascunho, contextoRemarcacao]
+                [contextoRascunho, contextoRemarcacao, contextoHandoff]
                     .filter((contexto): contexto is string => Boolean(contexto))
                     .join('\n') || undefined,
                 confirmarDisponivel,
@@ -4661,7 +4806,9 @@ export async function processarMensagemWhatsapp(
             remoteJid,
             texto,
             messageId,
-            contextoRemarcacao,
+            [contextoRemarcacao, contextoHandoff]
+                .filter((contexto): contexto is string => Boolean(contexto))
+                .join('\n') || undefined,
             false,
             false,
             horizonteTurno,
@@ -4784,6 +4931,8 @@ export const __testables = {
     escalarParaHumano,
     limparMemoriaConversa,
     buildConversationContents,
+    calcularHorariosDoDiaPuro,
+    calcularHorariosDiaInterativo,
     limparHistoricosInativos,
     registrarRespostaHumana,
     registrarRespostaHumanaIdempotente,
@@ -4801,6 +4950,7 @@ export const __testables = {
     LIMITE_PROXIMAS_DATAS,
     LIMITE_HORARIOS_POR_DATA,
     buildSystemPrompt,
+    revalidarHorarioInterativo,
     functionDeclarations,
     atualizarMarcadorResumoEnviado,
     setResumoEnviadoStore: (store: ResumoEnviadoStorePort): void => {
