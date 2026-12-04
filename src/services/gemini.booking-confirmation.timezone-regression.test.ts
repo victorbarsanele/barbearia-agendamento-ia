@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../repositories/agendamento.repository', () => ({
     buscarConflito: vi.fn().mockResolvedValue(null),
+    listarAgendamentosAtivosNaJanela: vi.fn().mockResolvedValue([]),
     isViolacaoDeSobreposicao: vi.fn().mockReturnValue(false),
     criar: vi.fn().mockImplementation(async (data) => ({
         id: 'agendamento-1',
@@ -13,6 +14,7 @@ vi.mock('../repositories/agendamento.repository', () => ({
 }));
 vi.mock('../repositories/bloqueio.repository', () => ({
     buscarConflito: vi.fn().mockResolvedValue(null),
+    listarTodos: vi.fn().mockResolvedValue([]),
 }));
 vi.mock('../repositories/cliente.repository', () => ({
     buscarPorId: vi.fn().mockResolvedValue({
@@ -72,13 +74,125 @@ vi.mock('../repositories/escalation-state.repository', () => ({
 
 import { InMemoryPendingAgendamentoRepository } from '../repositories/pending-agendamento.repository';
 import { AppError } from '../lib/app-error';
+import * as agendamentoRepository from '../repositories/agendamento.repository';
+import * as bloqueioRepository from '../repositories/bloqueio.repository';
+import * as horarioFuncionamentoRepository from '../repositories/horarioFuncionamento.repository';
+import * as servicoRepository from '../repositories/servico.repository';
 import * as agendamentoService from './agendamento.service';
 import { __testables } from './gemini.service';
+
+const DIA_FIXTURE = '2026-10-24';
+
+interface AgendamentoFixture {
+    status: 'AGENDADO';
+    dataHoraInicio: Date;
+    dataHoraFim: Date;
+}
+
+interface BloqueioFixture {
+    id: string;
+    dataHoraInicio: Date;
+    dataHoraFim: Date;
+    motivo: string;
+    escopo: 'TODOS';
+    recorrencia: 'PONTUAL';
+    diaSemana: null;
+    horaInicioMinutos: null;
+    horaFimMinutos: null;
+    createdAt: Date;
+}
+
+function criarAgendamentoFixture(
+    inicio: string,
+    fim: string,
+): AgendamentoFixture {
+    return {
+        status: 'AGENDADO',
+        dataHoraInicio: new Date(`${DIA_FIXTURE}T${inicio}:00-03:00`),
+        dataHoraFim: new Date(`${DIA_FIXTURE}T${fim}:00-03:00`),
+    };
+}
+
+function criarBloqueioFixture(inicio: string, fim: string): BloqueioFixture {
+    return {
+        id: 'bloqueio-fixture',
+        dataHoraInicio: new Date(`${DIA_FIXTURE}T${inicio}:00-03:00`),
+        dataHoraFim: new Date(`${DIA_FIXTURE}T${fim}:00-03:00`),
+        motivo: 'Manutenção',
+        escopo: 'TODOS',
+        recorrencia: 'PONTUAL',
+        diaSemana: null,
+        horaInicioMinutos: null,
+        horaFimMinutos: null,
+        createdAt: new Date('2026-10-20T00:00:00Z'),
+    };
+}
+
+function configurarDisponibilidadeFixture(
+    options: {
+        snapshotAgendamentos?: AgendamentoFixture[];
+        agendamentosNoValidador?: AgendamentoFixture[];
+        bloqueios?: BloqueioFixture[];
+        duracaoMinutos?: number;
+        almoco?: [number, number] | null;
+    } = {},
+): void {
+    const snapshotAgendamentos = options.snapshotAgendamentos ?? [];
+    const agendamentosNoValidador =
+        options.agendamentosNoValidador ?? snapshotAgendamentos;
+    const bloqueios = options.bloqueios ?? [];
+    const almoco = options.almoco ?? null;
+
+    vi.mocked(
+        agendamentoRepository.listarAgendamentosAtivosNaJanela,
+    ).mockResolvedValue(snapshotAgendamentos as never);
+    vi.mocked(agendamentoRepository.buscarConflito).mockImplementation(
+        async (params) => {
+            const conflito = agendamentosNoValidador.find(
+                (agendamento) =>
+                    agendamento.dataHoraInicio < params.dataHoraFim &&
+                    agendamento.dataHoraFim > params.dataHoraInicio,
+            );
+            return conflito
+                ? ({ ...conflito, clienteId: 'cliente-1' } as never)
+                : null;
+        },
+    );
+    vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue(
+        bloqueios as never,
+    );
+    vi.mocked(bloqueioRepository.buscarConflito).mockImplementation(
+        async (inicio, fim) =>
+            (bloqueios.find(
+                (bloqueio) =>
+                    bloqueio.dataHoraInicio < fim &&
+                    bloqueio.dataHoraFim > inicio,
+            ) as never) ?? null,
+    );
+    vi.mocked(horarioFuncionamentoRepository.listarTodos).mockResolvedValue([
+        {
+            diaSemana: 6,
+            horaAberturaMinutos: 480,
+            horaFechamentoMinutos: 1020,
+            almocoInicioMinutos: almoco?.[0] ?? null,
+            almocoFimMinutos: almoco?.[1] ?? null,
+            limiteExtensaoMinutos: null,
+            ultimoInicioExtensaoMinutos: null,
+        },
+    ] as never);
+    vi.mocked(servicoRepository.buscarPorId).mockResolvedValue({
+        id: 'servico-1',
+        nome: 'Corte',
+        duracaoMinutos: options.duracaoMinutos ?? 60,
+        permiteExtensaoFechamento: false,
+    } as never);
+}
 
 describe('regressão de timezone na confirmação', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-10-20T12:00:00Z'));
+        configurarDisponibilidadeFixture();
         __testables.setPendingAgendamentoRepository(
             new InMemoryPendingAgendamentoRepository(),
         );
@@ -152,6 +266,125 @@ describe('regressão de timezone na confirmação', () => {
             }
         },
     );
+
+    it('accepts a free slot ending exactly when the next appointment starts', async () => {
+        const nextAppointment = criarAgendamentoFixture('15:00', '16:00');
+        configurarDisponibilidadeFixture({
+            snapshotAgendamentos: [nextAppointment],
+        });
+        const validarDisponibilidade = vi.spyOn(
+            agendamentoService,
+            'validarDisponibilidade',
+        );
+
+        const resultado = await __testables.revalidarHorarioInterativo(
+            'servico-1',
+            DIA_FIXTURE,
+            '14:00',
+        );
+
+        expect(resultado).toMatchObject({
+            resultadoValidacao: 'disponivel',
+            horarioDisponivel: true,
+        });
+        expect(validarDisponibilidade).toHaveBeenCalledWith(
+            `${DIA_FIXTURE}T14:00:00-03:00`,
+            60,
+            false,
+            false,
+            'GEMINI',
+        );
+    });
+
+    it('rejects a newly conflicting appointment as a conflict', async () => {
+        const conflictingAppointment = criarAgendamentoFixture(
+            '14:30',
+            '15:00',
+        );
+        configurarDisponibilidadeFixture({
+            snapshotAgendamentos: [],
+            agendamentosNoValidador: [conflictingAppointment],
+        });
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        const resultado = await __testables.revalidarHorarioInterativo(
+            'servico-1',
+            DIA_FIXTURE,
+            '14:00',
+        );
+
+        expect(resultado).toMatchObject({
+            resultadoValidacao: 'indisponivel',
+            horarioDisponivel: false,
+            motivo: 'conflito',
+        });
+        expect(info).toHaveBeenCalledWith('hor_recusado', {
+            motivo: 'conflito',
+        });
+    });
+
+    it('fails closed and logs only the error class when validation throws', async () => {
+        configurarDisponibilidadeFixture();
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.mocked(agendamentoRepository.buscarConflito).mockRejectedValue(
+            new Error('private customer details'),
+        );
+
+        const resultado = await __testables.revalidarHorarioInterativo(
+            'servico-1',
+            DIA_FIXTURE,
+            '14:00',
+        );
+
+        expect(resultado).toMatchObject({
+            resultadoValidacao: 'erro',
+            horarioDisponivel: false,
+        });
+        expect(warning).toHaveBeenCalledWith('hor_validacao_erro', {
+            tipoErro: 'Error',
+        });
+        expect(JSON.stringify(warning.mock.calls)).not.toContain(
+            'private customer details',
+        );
+        expect(resultado.horarios).not.toContain('14:00');
+    });
+
+    it('validates every offered slot against touching bookings, lunch, and a partial block', async () => {
+        configurarDisponibilidadeFixture({
+            snapshotAgendamentos: [
+                criarAgendamentoFixture('09:00', '09:30'),
+                criarAgendamentoFixture('09:30', '10:00'),
+            ],
+            bloqueios: [criarBloqueioFixture('14:10', '14:20')],
+            duracaoMinutos: 30,
+            almoco: [720, 780],
+        });
+
+        const resultado = await __testables.calcularHorariosDiaInterativo(
+            'servico-1',
+            DIA_FIXTURE,
+        );
+
+        expect(resultado.status).toBe('ok');
+        expect(resultado.horarios).not.toContain('09:00');
+        expect(resultado.horarios).not.toContain('09:30');
+        expect(resultado.horarios).not.toContain('12:00');
+        expect(resultado.horarios).not.toContain('12:30');
+        expect(resultado.horarios).not.toContain('14:00');
+        await expect(
+            Promise.all(
+                resultado.horarios.map((horario) =>
+                    agendamentoService.validarDisponibilidade(
+                        `${DIA_FIXTURE}T${horario}:00-03:00`,
+                        30,
+                        false,
+                        false,
+                        'GEMINI',
+                    ),
+                ),
+            ),
+        ).resolves.toHaveLength(resultado.horarios.length);
+    });
 
     it('formata resumo em Brasília para instante recebido em ISO UTC', async () => {
         const result = await __testables.prepararAgendamentoTool(

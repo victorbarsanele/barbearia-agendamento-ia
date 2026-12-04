@@ -2294,6 +2294,83 @@ export interface ResultadoHorariosDiaInterativo {
     horarios: string[];
 }
 
+type MotivoRecusaHorarioInterativo =
+    | 'conflito'
+    | 'bloqueio'
+    | 'fora_do_expediente'
+    | 'fora_da_oferta'
+    | 'outros';
+
+export type ResultadoRevalidacaoHorarioInterativo =
+    | (ResultadoHorariosDiaInterativo & {
+          resultadoValidacao: 'disponivel';
+          horarioDisponivel: true;
+      })
+    | (ResultadoHorariosDiaInterativo & {
+          resultadoValidacao: 'indisponivel';
+          horarioDisponivel: false;
+          motivo: MotivoRecusaHorarioInterativo;
+      })
+    | (ResultadoHorariosDiaInterativo & {
+          resultadoValidacao: 'erro';
+          horarioDisponivel: false;
+      });
+
+function classificarRecusaValidacao(
+    error: unknown,
+): MotivoRecusaHorarioInterativo | null {
+    if (!(error instanceof AppError)) {
+        return null;
+    }
+
+    if (error.details?.code === 'CONFLITO_HORARIO') {
+        return 'conflito';
+    }
+
+    if (error.details?.code === 'FORA_DO_EXPEDIENTE') {
+        const motivos = error.details.motivos;
+        if (
+            Array.isArray(motivos) &&
+            motivos.some(
+                (motivo) =>
+                    motivo === 'bloqueio_total' ||
+                    motivo === 'bloqueio_so_painel',
+            )
+        ) {
+            return 'bloqueio';
+        }
+        return 'fora_do_expediente';
+    }
+
+    if (error.statusCode === 409 || error.statusCode === 422) {
+        return 'outros';
+    }
+
+    return null;
+}
+
+function registrarHorarioRecusado(motivo: MotivoRecusaHorarioInterativo): void {
+    console.info('hor_recusado', { motivo });
+}
+
+async function obterHorariosAtualizadosSemSlot(
+    servicoId: string,
+    data: string,
+    horario: string,
+    resultadoAnterior: ResultadoHorariosDiaInterativo,
+): Promise<ResultadoHorariosDiaInterativo> {
+    const atualizado = await calcularHorariosDiaInterativo(servicoId, data);
+    const fonte =
+        atualizado.status === 'snapshot_indisponivel'
+            ? resultadoAnterior
+            : atualizado;
+
+    return {
+        ...fonte,
+        horarios: fonte.horarios.filter((slot) => slot !== horario),
+    };
+}
+
 export function calcularHorariosDoDiaPuro(
     data: string,
     date: Date,
@@ -2395,30 +2472,74 @@ export async function revalidarHorarioInterativo(
     servicoId: string,
     data: string,
     horario: string,
-): Promise<ResultadoHorariosDiaInterativo & { horarioDisponivel: boolean }> {
+): Promise<ResultadoRevalidacaoHorarioInterativo> {
     const resultado = await calcularHorariosDiaInterativo(servicoId, data);
+    if (resultado.status === 'snapshot_indisponivel') {
+        return {
+            ...resultado,
+            resultadoValidacao: 'erro',
+            horarioDisponivel: false,
+        };
+    }
+
     if (
         resultado.status !== 'ok' ||
         !resultado.servico ||
         !resultado.horarios.includes(horario)
     ) {
-        return { ...resultado, horarioDisponivel: false };
+        registrarHorarioRecusado('fora_da_oferta');
+        return {
+            ...resultado,
+            resultadoValidacao: 'indisponivel',
+            horarioDisponivel: false,
+            motivo: 'fora_da_oferta',
+        };
     }
 
     try {
         await agendamentoService.validarDisponibilidade(
-            `${data}T${horario}:00`,
+            normalizeDateTimeInput(`${data}T${horario}:00`),
             resultado.servico.duracaoMinutos,
             resultado.servico.permiteExtensaoFechamento,
             false,
             'GEMINI',
         );
-        return { ...resultado, horarioDisponivel: true };
-    } catch {
-        const atualizado = await calcularHorariosDiaInterativo(servicoId, data);
+        return {
+            ...resultado,
+            resultadoValidacao: 'disponivel',
+            horarioDisponivel: true,
+        };
+    } catch (error) {
+        const motivo = classificarRecusaValidacao(error);
+        if (motivo) {
+            registrarHorarioRecusado(motivo);
+            const atualizado = await obterHorariosAtualizadosSemSlot(
+                servicoId,
+                data,
+                horario,
+                resultado,
+            );
+            return {
+                ...atualizado,
+                resultadoValidacao: 'indisponivel',
+                horarioDisponivel: false,
+                motivo,
+            };
+        }
+
+        console.warn('hor_validacao_erro', {
+            tipoErro:
+                error instanceof Error ? error.constructor.name : typeof error,
+        });
+        const atualizado = await obterHorariosAtualizadosSemSlot(
+            servicoId,
+            data,
+            horario,
+            resultado,
+        );
         return {
             ...atualizado,
-            horarios: atualizado.horarios.filter((slot) => slot !== horario),
+            resultadoValidacao: 'erro',
             horarioDisponivel: false,
         };
     }

@@ -70,6 +70,8 @@ import {
     INTERACTIVE_SLOT_LIST_PROMPT,
     INTERACTIVE_SLOT_LIST_SECTION,
     INTERACTIVE_SLOT_LOAD_FAILED_TEXT,
+    INTERACTIVE_SLOT_UNAVAILABLE_TEXT,
+    INTERACTIVE_SLOT_VALIDATION_FAILED_TEXT,
     INTERACTIVE_STALE_DAY_TEXT,
     INTERACTIVE_STALE_SLOT_TEXT,
 } from '../whatsapp/interactive-booking-constants';
@@ -441,12 +443,11 @@ async function processarRespostaInterativa(
             await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
             return;
         }
-        if (!disponibilidade.servico) {
-            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
-            return;
-        }
-        if (!disponibilidade.horarioDisponivel) {
-            await sendWhatsAppText(phone, INTERACTIVE_STALE_SLOT_TEXT);
+        if (disponibilidade.resultadoValidacao === 'erro') {
+            await sendWhatsAppText(
+                phone,
+                INTERACTIVE_SLOT_VALIDATION_FAILED_TEXT,
+            );
             await mostrarHorariosDia(
                 phone,
                 disponibilidade,
@@ -454,6 +455,26 @@ async function processarRespostaInterativa(
                 0,
                 false,
             );
+            return;
+        }
+        if (disponibilidade.resultadoValidacao === 'indisponivel') {
+            await sendWhatsAppText(
+                phone,
+                disponibilidade.motivo === 'conflito'
+                    ? INTERACTIVE_STALE_SLOT_TEXT
+                    : INTERACTIVE_SLOT_UNAVAILABLE_TEXT,
+            );
+            await mostrarHorariosDia(
+                phone,
+                disponibilidade,
+                undefined,
+                0,
+                false,
+            );
+            return;
+        }
+        if (!disponibilidade.servico) {
+            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
             return;
         }
 

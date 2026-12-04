@@ -188,7 +188,9 @@ beforeEach(() => {
         servico: null,
         data: '2026-07-22',
         horarios: [],
+        resultadoValidacao: 'indisponivel',
         horarioDisponivel: false,
+        motivo: 'fora_da_oferta',
     });
     vi.mocked(transcreverAudio).mockResolvedValue({
         ok: true,
@@ -470,6 +472,7 @@ describe('interactive deterministic slot selection', () => {
             servico: null,
             data: date,
             horarios: [],
+            resultadoValidacao: 'erro',
             horarioDisponivel: false,
         });
 
@@ -501,6 +504,7 @@ describe('interactive deterministic slot selection', () => {
             servico: service as never,
             data: date,
             horarios: ['14:30'],
+            resultadoValidacao: 'disponivel',
             horarioDisponivel: true,
         });
 
@@ -530,7 +534,9 @@ describe('interactive deterministic slot selection', () => {
             servico: service as never,
             data: date,
             horarios: ['15:00'],
+            resultadoValidacao: 'indisponivel',
             horarioDisponivel: false,
+            motivo: 'conflito',
         });
 
         await processarMensagemRecebida(
@@ -551,6 +557,67 @@ describe('interactive deterministic slot selection', () => {
                     }),
                 ]),
             }),
+        );
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('uses a neutral message for a slot no longer offered', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        interactiveMocks.revalidarHorario.mockResolvedValue({
+            status: 'ok',
+            servico: service as never,
+            data: date,
+            horarios: ['15:00'],
+            resultadoValidacao: 'indisponivel',
+            horarioDisponivel: false,
+            motivo: 'fora_da_oferta',
+        });
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`hor:${serviceId}:202607221430`),
+        );
+
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            'Esse horário não está mais disponível.',
+        );
+        expect(interactiveMocks.send).toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('reports validation errors and resends refreshed slots without saying reserved', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        interactiveMocks.revalidarHorario.mockResolvedValue({
+            status: 'ok',
+            servico: service as never,
+            data: date,
+            horarios: ['15:00'],
+            resultadoValidacao: 'erro',
+            horarioDisponivel: false,
+        });
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`hor:${serviceId}:202607221430`),
+        );
+
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            'Não consegui confirmar esse horário agora. Tente de novo em instantes ou escreva o que você precisa.',
+        );
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                type: 'list',
+                rows: expect.arrayContaining([
+                    expect.objectContaining({
+                        id: `hor:${serviceId}:202607221500`,
+                    }),
+                ]),
+            }),
+        );
+        expect(sendWhatsAppText).not.toHaveBeenCalledWith(
+            phone,
+            'Esse horário acabou de ser reservado.',
         );
         expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
     });

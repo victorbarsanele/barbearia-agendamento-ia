@@ -3574,7 +3574,15 @@ describe('dias disponíveis para agendamento interativo', () => {
         ).not.toHaveBeenCalled();
     });
 
-    it('validates a selected offer using the local wall-clock value', async () => {
+    it('validates a selected offer with an explicit Brasilia timezone', async () => {
+        vi.mocked(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).mockResolvedValue([]);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+        vi.mocked(horarioFuncionamentoRepository.listarTodos).mockResolvedValue(
+            criarConfiguracoesHorario(),
+        );
+        vi.mocked(servicoRepository.buscarPorId).mockResolvedValue(servicoBase);
         vi.mocked(agendamentoService.validarDisponibilidade).mockResolvedValue({
             dataHoraInicio: new Date('2026-07-22T10:00:00-03:00'),
             dataHoraFim: new Date('2026-07-22T10:30:00-03:00'),
@@ -3588,7 +3596,7 @@ describe('dias disponíveis para agendamento interativo', () => {
 
         expect(resultado.horarioDisponivel).toBe(true);
         expect(agendamentoService.validarDisponibilidade).toHaveBeenCalledWith(
-            '2026-07-22T10:00:00',
+            '2026-07-22T10:00:00-03:00',
             30,
             false,
             false,
