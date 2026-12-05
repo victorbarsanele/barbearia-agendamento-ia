@@ -32,6 +32,7 @@ import * as pacoteClienteRepository from '../repositories/pacoteCliente.reposito
 import * as servicoRepository from '../repositories/servico.repository';
 import { enfileirarSincronizacao } from '../google-calendar/sync.service';
 import { isAgendamentoConcluido } from '../utils/agendamento';
+import { measureConfirmationPhase } from '../utils/confirmation-timing';
 import { TIME_ZONE as HORARIO_TIME_ZONE } from './horario-funcionamento.service';
 import { estaDentroDoHorarioDeAlmoco } from './horario-funcionamento';
 import * as horarioFuncionamentoService from './horario-funcionamento.service';
@@ -419,13 +420,38 @@ function validarNaoInterceptaAlmoco(
     }
 }
 
+type ResultadoLeitura<T> =
+    | { sucesso: true; valor: T }
+    | { sucesso: false; erro: unknown };
+
+async function capturarLeitura<T>(
+    leitura: () => Promise<T>,
+): Promise<ResultadoLeitura<T>> {
+    try {
+        return { sucesso: true, valor: await leitura() };
+    } catch (erro) {
+        return { sucesso: false, erro };
+    }
+}
+
 async function carregarDependencias(clienteId: string, servicoId: string) {
-    const cliente = await clienteRepository.buscarPorId(clienteId);
+    const [clienteResult, servicoResult] = await Promise.all([
+        capturarLeitura(() => clienteRepository.buscarPorId(clienteId)),
+        capturarLeitura(() => servicoRepository.buscarPorId(servicoId)),
+    ]);
+
+    if (!clienteResult.sucesso) {
+        throw clienteResult.erro;
+    }
+    const cliente = clienteResult.valor;
     if (!cliente) {
         throw new AppError('Cliente não encontrado.', 404);
     }
 
-    const servico = await servicoRepository.buscarPorId(servicoId);
+    if (!servicoResult.sucesso) {
+        throw servicoResult.erro;
+    }
+    const servico = servicoResult.valor;
     if (!servico) {
         throw new AppError('Serviço não encontrado.', 404);
     }
@@ -433,20 +459,10 @@ async function carregarDependencias(clienteId: string, servicoId: string) {
     return { cliente, servico };
 }
 
-async function validarConflito(
-    dataHoraInicio: Date,
-    dataHoraFim: Date,
-    ignorarAgendamentoId?: string,
+function rejeitarConflitoEncontrado(
+    conflito: Awaited<ReturnType<typeof agendamentoRepository.buscarConflito>>,
     clienteId?: string,
-): Promise<void> {
-    // Há conflito quando um intervalo existente começa antes do novo fim
-    // e termina depois do novo início.
-    const conflito = await agendamentoRepository.buscarConflito({
-        dataHoraInicio,
-        dataHoraFim,
-        ignorarAgendamentoId,
-    });
-
+): void {
     if (conflito) {
         if (clienteId && conflito.clienteId === clienteId) {
             throw new AppError('Você já tem agendamento nesse horário.', 409, {
@@ -478,18 +494,18 @@ function validarMesmoDiaEmBrasilia(
     }
 }
 
-async function coletarMotivosForaDoExpediente(
+function coletarMotivosForaDoExpediente(
     dataHoraInicio: Date,
     dataHoraFim: Date,
     permiteExtensaoFechamento: boolean,
     origem: 'PAINEL' | 'GEMINI',
-): Promise<{
+    configuracao: horarioFuncionamentoService.HorarioFuncionamentoConfig[],
+    bloqueio: Awaited<ReturnType<typeof bloqueioRepository.buscarConflito>>,
+): {
     motivos: MotivoForaDoExpediente[];
     bloqueio: Awaited<ReturnType<typeof bloqueioRepository.buscarConflito>>;
     horario: horarioFuncionamentoService.HorarioFuncionamentoConfig | null;
-}> {
-    const configuracao =
-        await horarioFuncionamentoService.carregarConfiguracao();
+} {
     const horario =
         horarioFuncionamentoService.obterHorarioFuncionamentoComConfiguracao(
             configuracao,
@@ -516,11 +532,6 @@ async function coletarMotivosForaDoExpediente(
         }
     }
 
-    const bloqueio = await bloqueioRepository.buscarConflito(
-        dataHoraInicio,
-        dataHoraFim,
-        origem,
-    );
     if (bloqueio && (origem === 'GEMINI' || bloqueio.escopo !== 'SO_PAINEL')) {
         motivos.push(
             bloqueio.escopo === 'SO_PAINEL'
@@ -806,7 +817,7 @@ function validarStatusPermiteVinculo(agendamento: {
     }
 }
 
-export async function validarDisponibilidade(
+async function validarDisponibilidadeInterna(
     dataHoraInicioStr: string,
     duracaoMinutos: number,
     permiteExtensaoFechamento: boolean,
@@ -835,20 +846,48 @@ export async function validarDisponibilidade(
         validarLimiteRetroativo(dataHoraInicio);
     }
 
-    if (verificarConflito) {
-        await validarConflito(
-            dataHoraInicio,
-            dataHoraFim,
-            ignorarAgendamentoId,
-            clienteId,
-        );
+    // Capture read failures so Promise.all completes and legacy error precedence can be applied below.
+    const [conflitoResult, configuracaoResult, bloqueioResult] =
+        await Promise.all([
+            capturarLeitura(() =>
+                verificarConflito
+                    ? agendamentoRepository.buscarConflito({
+                          dataHoraInicio,
+                          dataHoraFim,
+                          ignorarAgendamentoId,
+                      })
+                    : Promise.resolve(null),
+            ),
+            capturarLeitura(() =>
+                horarioFuncionamentoService.carregarConfiguracao(),
+            ),
+            capturarLeitura(() =>
+                bloqueioRepository.buscarConflito(
+                    dataHoraInicio,
+                    dataHoraFim,
+                    origem,
+                ),
+            ),
+        ]);
+
+    if (!conflitoResult.sucesso) {
+        throw conflitoResult.erro;
+    }
+    rejeitarConflitoEncontrado(conflitoResult.valor, clienteId);
+    if (!configuracaoResult.sucesso) {
+        throw configuracaoResult.erro;
+    }
+    if (!bloqueioResult.sucesso) {
+        throw bloqueioResult.erro;
     }
 
-    const { motivos, bloqueio, horario } = await coletarMotivosForaDoExpediente(
+    const { motivos, bloqueio, horario } = coletarMotivosForaDoExpediente(
         dataHoraInicio,
         dataHoraFim,
         permiteExtensaoFechamento,
         origem,
+        configuracaoResult.valor,
+        bloqueioResult.valor,
     );
     const overridePermitido =
         origem === 'PAINEL' && permitirForaDoExpediente === true;
@@ -857,6 +896,34 @@ export async function validarDisponibilidade(
     }
 
     return { dataHoraInicio, dataHoraFim };
+}
+
+export async function validarDisponibilidade(
+    dataHoraInicioStr: string,
+    duracaoMinutos: number,
+    permiteExtensaoFechamento: boolean,
+    registroRetroativo = false,
+    origem: 'PAINEL' | 'GEMINI' = 'PAINEL',
+    clienteId?: string,
+    permitirForaDoExpediente = false,
+    ignorarAgendamentoId?: string,
+    options: ValidarAntecedenciaOptions = {},
+    verificarConflito = true,
+): Promise<{ dataHoraInicio: Date; dataHoraFim: Date }> {
+    return measureConfirmationPhase('validacao_disponibilidade', () =>
+        validarDisponibilidadeInterna(
+            dataHoraInicioStr,
+            duracaoMinutos,
+            permiteExtensaoFechamento,
+            registroRetroativo,
+            origem,
+            clienteId,
+            permitirForaDoExpediente,
+            ignorarAgendamentoId,
+            options,
+            verificarConflito,
+        ),
+    );
 }
 
 function registrarFallbackVinculoAutomaticoWhatsapp(
@@ -1031,58 +1098,70 @@ async function criarComResultadoInterno(
             status: StatusAgendamento.AGENDADO,
         };
 
-        const resultado = data.pacoteId
-            ? {
-                  agendamento: await criarComPacoteDoCatalogo(
-                      dados,
-                      data.pacoteId,
-                      permitirEncaixe,
-                  ),
-              }
-            : data.pacoteClienteId
-              ? {
-                    agendamento:
-                        data.registroRetroativo === true &&
-                        dataHoraFim.getTime() <= Date.now()
-                            ? await agendamentoRepository.criarEConcluirRetroativoComPacote(
-                                  dados,
-                                  data.pacoteClienteId,
-                                  data.servicoId,
-                                  ...(permitirEncaixe ? [true] : []),
-                              )
-                            : await agendamentoRepository.criarComNumeroNoPacote(
-                                  dados,
-                                  data.pacoteClienteId,
-                                  data.servicoId,
-                                  ...(permitirEncaixe ? [true] : []),
-                              ),
-                }
-              : data.origem === 'GEMINI' &&
-                  getVinculoAutomaticoWhatsappEnabled()
-                ? await pacoteClienteRepository.transacionar(async (tx) => {
-                      await agendamentoRepository.bloquearDiasAgendaNaTransacao(
-                          tx,
-                          [dataHoraInicio],
-                      );
-                      const encaixe =
-                          await agendamentoRepository.validarSobreposicaoNaTransacao(
-                              tx,
-                              {
-                                  dataHoraInicio,
-                                  dataHoraFim,
-                                  clienteId: data.clienteId,
+        const resultado = await measureConfirmationPhase(
+            'criacao_transacao',
+            async () =>
+                data.pacoteId
+                    ? {
+                          agendamento: await criarComPacoteDoCatalogo(
+                              dados,
+                              data.pacoteId,
+                              permitirEncaixe,
+                          ),
+                      }
+                    : data.pacoteClienteId
+                      ? {
+                            agendamento:
+                                data.registroRetroativo === true &&
+                                dataHoraFim.getTime() <= Date.now()
+                                    ? await agendamentoRepository.criarEConcluirRetroativoComPacote(
+                                          dados,
+                                          data.pacoteClienteId,
+                                          data.servicoId,
+                                          ...(permitirEncaixe ? [true] : []),
+                                      )
+                                    : await agendamentoRepository.criarComNumeroNoPacote(
+                                          dados,
+                                          data.pacoteClienteId,
+                                          data.servicoId,
+                                          ...(permitirEncaixe ? [true] : []),
+                                      ),
+                        }
+                      : data.origem === 'GEMINI' &&
+                          getVinculoAutomaticoWhatsappEnabled()
+                        ? await pacoteClienteRepository.transacionar(
+                              async (tx) => {
+                                  await agendamentoRepository.bloquearDiasAgendaNaTransacao(
+                                      tx,
+                                      [dataHoraInicio],
+                                  );
+                                  const encaixe =
+                                      await agendamentoRepository.validarSobreposicaoNaTransacao(
+                                          tx,
+                                          {
+                                              dataHoraInicio,
+                                              dataHoraFim,
+                                              clienteId: data.clienteId,
+                                          },
+                                      );
+                                  return criarComVinculoAutomaticoWhatsappNaTransacao(
+                                      tx,
+                                      {
+                                          ...dados,
+                                          encaixe,
+                                      },
+                                  );
                               },
-                          );
-                      return criarComVinculoAutomaticoWhatsappNaTransacao(tx, {
-                          ...dados,
-                          encaixe,
-                      });
-                  })
-                : {
-                      agendamento: permitirEncaixe
-                          ? await agendamentoRepository.criar(dados, true)
-                          : await agendamentoRepository.criar(dados),
-                  };
+                          )
+                        : {
+                              agendamento: permitirEncaixe
+                                  ? await agendamentoRepository.criar(
+                                        dados,
+                                        true,
+                                    )
+                                  : await agendamentoRepository.criar(dados),
+                          },
+        );
         notificarSnapshotAutoConclusao(
             resultado.agendamento,
             resultado.agendamento.pacoteClienteId

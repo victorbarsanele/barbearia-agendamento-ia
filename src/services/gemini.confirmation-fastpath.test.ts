@@ -648,9 +648,28 @@ describe('gemini confirmation fast path', () => {
     );
 
     it('confirma sim com rascunho e marcador, sem LLM, e limpa histórico', async () => {
+        vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
         await seedDraft();
         await seedSummary();
-        const infoSpy = vi.spyOn(console, 'info');
+        const order: string[] = [];
+        const infoSpy = vi
+            .spyOn(console, 'info')
+            .mockImplementation((...args) => {
+                if (args[0] === '[GEMINI SERVICE] atalho_confirmacao') {
+                    order.push('atalho');
+                }
+            });
+        mocks.listServices.mockImplementationOnce(async () => {
+            order.push('resolver_servico');
+            return [
+                {
+                    id: 'servico-1',
+                    nome: 'Corte',
+                    duracaoMinutos: 30,
+                    permiteExtensaoFechamento: false,
+                },
+            ];
+        });
 
         await processarMensagemWhatsapp(phone, 'sim', 'message-confirm');
 
@@ -662,6 +681,26 @@ describe('gemini confirmation fast path', () => {
             minAntecedenciaMinutos: 60,
         });
         expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(order.indexOf('atalho')).toBeGreaterThanOrEqual(0);
+        expect(order.indexOf('resolver_servico')).toBeGreaterThan(
+            order.indexOf('atalho'),
+        );
+        const timingRecords = infoSpy.mock.calls
+            .filter(([event]) => event === 'confirmation_timing')
+            .map(([, fields]) => fields as Record<string, unknown>);
+        expect(timingRecords.map((record) => record.phase)).toEqual(
+            expect.arrayContaining([
+                'pre_atalho_total',
+                'atalho_ate_confirmado',
+                'total',
+            ]),
+        );
+        expect(
+            timingRecords.every(
+                (record) =>
+                    Object.keys(record).sort().join(',') === 'durationMs,phase',
+            ),
+        ).toBe(true);
         expect(mocks.enviarNotificacaoWhatsApp).not.toHaveBeenCalled();
         expect(infoSpy).toHaveBeenCalledWith(
             '[GEMINI TOOL] confirmarAgendamento confirmado',

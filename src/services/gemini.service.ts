@@ -28,6 +28,11 @@ import {
     type PeriodoBloqueado,
 } from '../utils/periodos-bloqueados';
 import { removerIdsInternos } from '../utils/internal-id-filter';
+import {
+    finishConfirmationTiming,
+    measureConfirmationPhase,
+    startConfirmationTiming,
+} from '../utils/confirmation-timing';
 import { AppError } from '../lib/app-error';
 import * as agendamentoRepository from '../repositories/agendamento.repository';
 import { isViolacaoDeSobreposicao } from '../repositories/agendamento.repository';
@@ -3584,6 +3589,7 @@ async function confirmarAgendamentoTool(
         return { ...mensagemSemMessageId(), rascunhoRestaurado: false };
     }
 
+    // Keep this fresh state read immediately before consuming the draft; it guards confirmation against a human handoff race.
     const estado = await obterEstadoEscalonamento(phone);
     if (estado && estado.estado !== EstadoEscalonamento.BOT) {
         logFalhaConfirmacao('estado_nao_bot');
@@ -3903,11 +3909,15 @@ async function tentarAtalhoConfirmacao(
     logAtalho('atalho_confirmacao');
     let resultado: ResultadoConfirmacaoTool;
     try {
-        resultado = await confirmarAgendamentoTool(
-            phone,
-            messageId,
-            'atalho',
-            horizonteAte,
+        resultado = await measureConfirmationPhase(
+            'atalho_ate_confirmado',
+            () =>
+                confirmarAgendamentoTool(
+                    phone,
+                    messageId,
+                    'atalho',
+                    horizonteAte,
+                ),
         );
     } catch (error) {
         console.error(
@@ -4779,6 +4789,8 @@ export async function processarMensagemWhatsapp(
     usageContext?: GeminiUsageContext,
     servicoIdHandoff?: string,
 ): Promise<void> {
+    const totalStartedAt = startConfirmationTiming();
+    const preAtalhoStartedAt = startConfirmationTiming();
     try {
         const phone = normalizeConversationKey(remoteJid);
         const contextoUso: GeminiUsageContext = usageContext ?? {
@@ -4786,7 +4798,7 @@ export async function processarMensagemWhatsapp(
             correlationId: randomUUID(),
         };
         const contextoHandoff = servicoIdHandoff?.match(/^[A-Za-z0-9_-]+$/u)
-            ? `Handoff interativo de horário escolhido: servicoId="${servicoIdHandoff}"; serviço, data e horário já foram resolvidos pelo backend. Use este servicoId exato em prepararAgendamento sem chamar buscarServicos nem buscarHorariosDisponiveis. Pergunte o nome completo antes de preparar o agendamento.`
+            ? `Handoff interativo de horário escolhido: servicoId="${servicoIdHandoff}"; serviço, data e horário já foram resolvidos pelo backend. Use este servicoId exato em prepararAgendamento sem chamar buscarServicos nem buscarHorariosDisponiveis. Em prepararAgendamento, informe diaDaSemana igual ao dia da semana que aparece neste texto do handoff. Pergunte o nome completo antes de preparar o agendamento.`
             : undefined;
 
         const estado = await obterEstadoEscalonamento(phone);
@@ -4816,26 +4828,32 @@ export async function processarMensagemWhatsapp(
             );
         }
 
-        const horizonteTurno = await carregarContextoHorizonteTurno();
+        // Escalation checks and one-shot remarcation consumption stay ordered; only these pure reads run together.
+        const horizontePromise = carregarContextoHorizonteTurno();
 
         if (!estado || estado.estado === EstadoEscalonamento.BOT) {
-            let rascunhoNoInicio: PendingAgendamento | null = null;
-            try {
-                rascunhoNoInicio =
-                    await getPendingAgendamentoRepository().obterValido(
-                        phone,
-                        new Date(),
-                    );
-            } catch (error) {
-                console.warn(
-                    '[GEMINI SERVICE] Falha ao ler rascunho para contexto',
-                    {
-                        erro: describeSafeError(error),
-                    },
-                );
-            }
+            const [horizonteTurno, rascunhoNoInicio] = await Promise.all([
+                horizontePromise,
+                (async (): Promise<PendingAgendamento | null> => {
+                    try {
+                        return await getPendingAgendamentoRepository().obterValido(
+                            phone,
+                            new Date(),
+                        );
+                    } catch (error) {
+                        console.warn(
+                            '[GEMINI SERVICE] Falha ao ler rascunho para contexto',
+                            {
+                                erro: describeSafeError(error),
+                            },
+                        );
+                        return null;
+                    }
+                })(),
+            ]);
 
             if (rascunhoNoInicio) {
+                // This claim mutates the draft and therefore remains after its lookup.
                 try {
                     await getPendingAgendamentoRepository().reivindicarLembrete(
                         phone,
@@ -4853,6 +4871,19 @@ export async function processarMensagemWhatsapp(
                 rascunhoNoInicio &&
                 rascunhoNoInicio.mensagemCriacaoId !== messageId,
             );
+            finishConfirmationTiming('pre_atalho_total', preAtalhoStartedAt);
+            const atalhoUsado = await tentarAtalhoConfirmacao(
+                phone,
+                remoteJid,
+                texto,
+                messageId,
+                rascunhoNoInicio,
+                horizonteTurno.horizonteAte,
+            );
+            if (atalhoUsado) {
+                return;
+            }
+
             let contextoRascunho: string | undefined;
             let resumoRascunho: string | undefined;
             if (confirmarDisponivel && rascunhoNoInicio) {
@@ -4869,18 +4900,6 @@ export async function processarMensagemWhatsapp(
                         { erro: describeSafeError(error) },
                     );
                 }
-            }
-
-            const atalhoUsado = await tentarAtalhoConfirmacao(
-                phone,
-                remoteJid,
-                texto,
-                messageId,
-                rascunhoNoInicio,
-                horizonteTurno.horizonteAte,
-            );
-            if (atalhoUsado) {
-                return;
             }
 
             if (
@@ -4922,6 +4941,7 @@ export async function processarMensagemWhatsapp(
             return;
         }
 
+        const horizonteTurno = await horizontePromise;
         const resultado = await runGeminiFunctionCalling(
             phone,
             remoteJid,
@@ -4960,6 +4980,8 @@ export async function processarMensagemWhatsapp(
         console.error('[GEMINI SERVICE] Erro ao processar mensagem', {
             erro: describeSafeError(error),
         });
+    } finally {
+        finishConfirmationTiming('total', totalStartedAt);
     }
 }
 
