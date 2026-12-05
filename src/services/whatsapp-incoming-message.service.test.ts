@@ -30,6 +30,7 @@ const interactiveMocks = vi.hoisted(() => ({
     buscarServico: vi.fn(),
     calcularHorariosDia: vi.fn(),
     revalidarHorario: vi.fn(),
+    deterministicSummary: vi.fn(),
 }));
 const MockAudioQueueFullError = vi.hoisted(
     () =>
@@ -51,6 +52,7 @@ vi.mock('./gemini.service', () => ({
     processarMensagemWhatsapp: vi.fn(),
     revalidarHorarioInterativo: interactiveMocks.revalidarHorario,
     sendWhatsAppText: vi.fn(),
+    tentarResumoDeterministicoInterativo: interactiveMocks.deterministicSummary,
     transcreverAudio: vi.fn(),
 }));
 
@@ -524,7 +526,63 @@ describe('interactive deterministic slot selection', () => {
             expect.objectContaining({ origem: 'texto' }),
             serviceId,
         );
+        expect(interactiveMocks.deterministicSummary).not.toHaveBeenCalled();
         expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('uses the deterministic summary branch only when its opt-in flag is enabled', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', 'true');
+        interactiveMocks.revalidarHorario.mockResolvedValue({
+            status: 'ok',
+            servico: service as never,
+            data: date,
+            horarios: ['14:30'],
+            resultadoValidacao: 'disponivel',
+            horarioDisponivel: true,
+        });
+        interactiveMocks.deterministicSummary.mockResolvedValue(true);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`hor:${serviceId}:202607221430`),
+        );
+
+        expect(interactiveMocks.deterministicSummary).toHaveBeenCalledWith({
+            phone,
+            messageId: 'message-1',
+            servicoId: serviceId,
+            data: '2026-07-22',
+            horario: '14:30',
+            textoHandoff:
+                'Quero agendar: Barba premium no dia 22/07/2026 (quarta-feira) às 14:30',
+        });
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the existing Gemini handoff when deterministic preparation declines', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', 'true');
+        interactiveMocks.revalidarHorario.mockResolvedValue({
+            status: 'ok',
+            servico: service as never,
+            data: date,
+            horarios: ['14:30'],
+            resultadoValidacao: 'disponivel',
+            horarioDisponivel: true,
+        });
+        interactiveMocks.deterministicSummary.mockResolvedValue(false);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`hor:${serviceId}:202607221430`),
+        );
+
+        expect(processarMensagemWhatsapp).toHaveBeenCalledWith(
+            phone,
+            'Quero agendar: Barba premium no dia 22/07/2026 (quarta-feira) às 14:30',
+            'message-1',
+            expect.objectContaining({ origem: 'texto' }),
+            serviceId,
+        );
     });
 
     it('shows the stale-slot message and refreshed slots without entering Gemini', async () => {
@@ -635,6 +693,7 @@ describe('interactive deterministic slot selection', () => {
             );
 
             expect(interactiveMocks.revalidarHorario).not.toHaveBeenCalled();
+            expect(interactiveMocks.deterministicSummary).not.toHaveBeenCalled();
             expect(sendWhatsAppText).not.toHaveBeenCalled();
             expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
         },

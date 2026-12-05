@@ -8,6 +8,10 @@ export function isWhatsAppInteractiveEnabled(): boolean {
     return process.env.WHATSAPP_INTERACTIVE_ENABLED === 'true';
 }
 
+export function isInteractiveDeterministicSummaryEnabled(): boolean {
+    return process.env.INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED === 'true';
+}
+
 export interface WhatsAppInteractiveDecision {
     ativo: boolean;
     motivo: 'desativado' | 'todos' | 'allowlist' | 'fora_da_allowlist';

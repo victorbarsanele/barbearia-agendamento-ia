@@ -4,6 +4,7 @@ export const CONFIRMATION_TIMING_PHASES = [
     'validacao_disponibilidade',
     'criacao_transacao',
     'envio_ycloud',
+    'hor_ate_resumo',
     'total',
 ] as const;
 
