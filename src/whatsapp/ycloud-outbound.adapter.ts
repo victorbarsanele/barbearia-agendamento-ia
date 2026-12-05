@@ -1,4 +1,5 @@
 import { normalizarTelefone } from '../utils/telefone';
+import { measureConfirmationPhase } from '../utils/confirmation-timing';
 import { getYCloudFromNumber } from './config';
 import type { WhatsAppInteractiveMessage } from './types';
 import { REATIVACAO_TEMPLATE_IDIOMA } from './ycloud-reativacao';
@@ -118,15 +119,17 @@ async function sendYCloudMessage(
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
-        const response = await fetch(YCLOUD_API_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-API-Key': apiKey,
-            },
-            body: JSON.stringify(requestBody),
-            signal: controller.signal,
-        });
+        const response = await measureConfirmationPhase('envio_ycloud', () =>
+            fetch(YCLOUD_API_URL, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-API-Key': apiKey,
+                },
+                body: JSON.stringify(requestBody),
+                signal: controller.signal,
+            }),
+        );
 
         if (!response.ok) {
             const providerError = readProviderResponse(

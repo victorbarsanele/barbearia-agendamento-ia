@@ -319,6 +319,30 @@ describe('YCloud outbound adapter', () => {
         );
     });
 
+    it('logs only the YCloud timing phase and duration when enabled', async () => {
+        vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await sendWhatsAppText('5511999999999', 'mensagem privada');
+
+        expect(info).toHaveBeenCalledWith(
+            'confirmation_timing',
+            expect.objectContaining({
+                phase: 'envio_ycloud',
+                durationMs: expect.any(Number),
+            }),
+        );
+        const timingFields = info.mock.calls.find(
+            ([event]) => event === 'confirmation_timing',
+        )?.[1] as Record<string, unknown>;
+        expect(Object.keys(timingFields).sort()).toEqual([
+            'durationMs',
+            'phase',
+        ]);
+        expect(JSON.stringify(timingFields)).not.toContain('5511999999999');
+        expect(JSON.stringify(timingFields)).not.toContain('mensagem privada');
+    });
+
     it('sends template parameters in order and uses pt_BR', async () => {
         const result = await sendYCloudTemplate(
             '5511999999999',

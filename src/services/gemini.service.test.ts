@@ -2397,9 +2397,13 @@ describe('gemini.service tools de pacotes', () => {
             'sem chamar buscarServicos nem buscarHorariosDisponiveis',
         );
         expect(request.config.systemInstruction).toContain(
+            'informe diaDaSemana igual ao dia da semana que aparece neste texto do handoff',
+        );
+        expect(request.config.systemInstruction).toContain(
             'Antes de sugerir horários, chame a função buscarServicos.',
         );
         expect(JSON.stringify(request.contents)).toContain(handoffText);
+        expect(JSON.stringify(request.contents)).not.toContain('diaDaSemana');
         expect(JSON.stringify(request.contents)).not.toContain(serviceId);
         expect(
             JSON.stringify(
@@ -2409,6 +2413,14 @@ describe('gemini.service tools de pacotes', () => {
                 ),
             ),
         ).not.toContain(serviceId);
+        expect(
+            JSON.stringify(
+                __testables.buildConversationContents(
+                    handoffPhone,
+                    'outra mensagem',
+                ),
+            ),
+        ).not.toContain('diaDaSemana');
     });
 
     it('omits slot handoff context on regular Gemini turns', async () => {

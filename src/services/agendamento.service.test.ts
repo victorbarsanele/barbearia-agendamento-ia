@@ -277,6 +277,108 @@ afterEach(() => {
 });
 
 describe('agendamento.service.criar', () => {
+    it('loads client and service in parallel without changing creation', async () => {
+        let clienteIniciada = false;
+        let servicoIniciado = false;
+        vi.mocked(clienteRepository.buscarPorId).mockImplementation(
+            async () => {
+                clienteIniciada = true;
+                await Promise.resolve();
+                expect(servicoIniciado).toBe(true);
+                return clienteBase;
+            },
+        );
+        vi.mocked(servicoRepository.buscarPorId).mockImplementation(
+            async () => {
+                servicoIniciado = true;
+                await Promise.resolve();
+                expect(clienteIniciada).toBe(true);
+                return servicoBase;
+            },
+        );
+        vi.mocked(agendamentoRepository.criar).mockResolvedValue(
+            agendamentoAtual,
+        );
+
+        await expect(
+            agendamentoService.criar({
+                clienteId: clienteBase.id,
+                servicoId: servicoBase.id,
+                dataHoraInicio: '2026-07-24T13:00:00-03:00',
+            }),
+        ).resolves.toBeDefined();
+    });
+
+    it('starts conflict, schedule, and block reads together but preserves conflict precedence', async () => {
+        let configuracaoIniciada = false;
+        let bloqueioIniciado = false;
+        vi.mocked(agendamentoRepository.buscarConflito).mockImplementation(
+            async () => {
+                await Promise.resolve();
+                expect(configuracaoIniciada).toBe(true);
+                expect(bloqueioIniciado).toBe(true);
+                return agendamentoAtual;
+            },
+        );
+        vi.mocked(
+            horarioFuncionamentoRepository.listarTodos,
+        ).mockImplementation(async () => {
+            configuracaoIniciada = true;
+            await Promise.resolve();
+            throw new Error('schedule unavailable');
+        });
+        vi.mocked(bloqueioRepository.buscarConflito).mockImplementation(
+            async () => {
+                bloqueioIniciado = true;
+                await Promise.resolve();
+                return null;
+            },
+        );
+
+        await expect(
+            agendamentoService.validarDisponibilidade(
+                '2026-07-24T13:00:00-03:00',
+                30,
+                false,
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 409,
+            details: { code: 'CONFLITO_HORARIO' },
+        });
+        expect(configuracaoIniciada).toBe(true);
+        expect(bloqueioIniciado).toBe(true);
+    });
+
+    it('logs only validation and creation phases when confirmation timing is enabled', async () => {
+        vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
+        vi.mocked(agendamentoRepository.criar).mockResolvedValue(
+            agendamentoAtual,
+        );
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await agendamentoService.criar({
+            clienteId: clienteBase.id,
+            servicoId: servicoBase.id,
+            dataHoraInicio: '2026-07-24T13:00:00-03:00',
+        });
+
+        const records = info.mock.calls
+            .filter(([event]) => event === 'confirmation_timing')
+            .map(([, fields]) => fields as Record<string, unknown>);
+        expect(records.map((record) => record.phase)).toEqual(
+            expect.arrayContaining([
+                'validacao_disponibilidade',
+                'criacao_transacao',
+            ]),
+        );
+        expect(
+            records.every(
+                (record) =>
+                    Object.keys(record).sort().join(',') === 'durationMs,phase',
+            ),
+        ).toBe(true);
+    });
+
     it('só encaminha a permissão de encaixe para origem PAINEL', async () => {
         vi.mocked(agendamentoRepository.criar).mockResolvedValue(
             agendamentoAtual,
