@@ -3976,10 +3976,7 @@ export async function tentarResumoDeterministicoInterativo(args: {
         });
         await marcarResumoEnviadoPersistente(args.phone, messageId);
         console.info('hor_resumo_deterministico', {
-            duracaoMs: Math.max(
-                0,
-                Math.round(performance.now() - startedAt),
-            ),
+            duracaoMs: Math.max(0, Math.round(performance.now() - startedAt)),
         });
         return true;
     } catch {

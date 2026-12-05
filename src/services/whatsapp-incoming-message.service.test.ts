@@ -693,7 +693,9 @@ describe('interactive deterministic slot selection', () => {
             );
 
             expect(interactiveMocks.revalidarHorario).not.toHaveBeenCalled();
-            expect(interactiveMocks.deterministicSummary).not.toHaveBeenCalled();
+            expect(
+                interactiveMocks.deterministicSummary,
+            ).not.toHaveBeenCalled();
             expect(sendWhatsAppText).not.toHaveBeenCalled();
             expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
         },
