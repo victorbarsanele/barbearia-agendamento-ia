@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     listServices: vi.fn(),
     generateContent: vi.fn(),
     sendWhatsAppText: vi.fn(),
+    createBookingWithResult: vi.fn(),
+    getHorizon: vi.fn(),
     transcribeAudio: vi.fn(),
     getAudioConfig: vi.fn(),
     downloadYCloudMedia: vi.fn(),
@@ -23,7 +25,7 @@ vi.mock('@google/genai', () => ({
 }));
 
 vi.mock('../repositories/configuracaoAgenda.repository', () => ({
-    obter: async () => ({ horizonteDias: null, limiteAte: null }),
+    obter: mocks.getHorizon,
     definir: async (configuracao: unknown) => configuracao,
 }));
 
@@ -56,6 +58,7 @@ vi.mock('../repositories/horarioFuncionamento.repository', () => ({
 vi.mock('./agendamento.service', () => ({
     TIME_ZONE: 'America/Sao_Paulo',
     criar: mocks.createBooking,
+    criarComResultado: mocks.createBookingWithResult,
     validarDisponibilidade: mocks.validateAvailability,
     atualizar: vi.fn(),
     cancelar: vi.fn(),
@@ -97,7 +100,11 @@ import { setPendingAgendamentoRepository } from '../repositories/pending-agendam
 import type { IncomingWhatsAppMessage } from '../whatsapp/types';
 import { RecentConfirmationStore } from './recent-confirmation.store';
 import { ResumoEnviadoStore } from './resumo-enviado.store';
-import { __testables, processarMensagemWhatsapp } from './gemini.service';
+import {
+    __testables,
+    processarMensagemWhatsapp,
+    tentarResumoDeterministicoInterativo,
+} from './gemini.service';
 import { processarCicloLembretes } from './pending-agendamento-reminder.service';
 import { processarMensagemRecebida } from './whatsapp-incoming-message.service';
 
@@ -350,6 +357,11 @@ beforeEach(() => {
         nome: 'Cliente',
         telefone: phone,
     });
+    mocks.listClients.mockResolvedValue([]);
+    mocks.getHorizon.mockResolvedValue({
+        horizonteDias: null,
+        limiteAte: null,
+    });
     mocks.listServices.mockResolvedValue([
         {
             id: 'servico-1',
@@ -363,6 +375,7 @@ beforeEach(() => {
         dataHoraFim: new Date('2026-10-20T16:30:00.000Z'),
     });
     mocks.createBooking.mockResolvedValue(booking);
+    mocks.createBookingWithResult.mockResolvedValue({ agendamento: booking });
     mocks.generateContent.mockResolvedValue({ text: 'Resposta do Gemini.' });
     mocks.sendWhatsAppText.mockResolvedValue(undefined);
     mocks.enviarNotificacaoWhatsApp.mockResolvedValue(null);
@@ -468,6 +481,304 @@ describe('gemini confirmation fast path', () => {
         const history = historyTextsFromGeminiRequest(2);
         expect(history).toContain(expectedSummary);
         expect(history).not.toContain('Resumo reescrito pelo Gemini.');
+    });
+
+    it('prepares and sends a deterministic summary without Gemini, reusing the eligible client lookup', async () => {
+        vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
+        mocks.findClient.mockResolvedValue({
+            id: 'client-1',
+            nome: 'João Silva',
+            telefone: phone,
+        });
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const handoffText =
+            'Quero agendar: Corte no dia 20/10/2026 (terça-feira) às 13:00';
+        mocks.sendWhatsAppText.mockImplementationOnce(async () => {
+            await expect(
+                pendingRepository.obterValido(phone, currentTime),
+            ).resolves.toMatchObject({
+                mensagemCriacaoId: 'message-slot',
+                resumoEnviadoEm: null,
+            });
+        });
+
+        await expect(
+            tentarResumoDeterministicoInterativo({
+                phone,
+                messageId: 'message-slot',
+                servicoId: 'servico-1',
+                data: '2026-10-20',
+                horario: '13:00',
+                textoHandoff: handoffText,
+            }),
+        ).resolves.toBe(true);
+
+        const expectedSummary = summary.replace(
+            '- Nome: Cliente',
+            '- Nome: João Silva',
+        );
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(mocks.findClient).toHaveBeenCalledTimes(1);
+        expect(mocks.validateAvailability).toHaveBeenCalledTimes(1);
+        expect(mocks.sendWhatsAppText).toHaveBeenCalledTimes(1);
+        expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            expectedSummary,
+        );
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toMatchObject({
+            telefoneSessao: phone,
+            nomeCliente: 'João Silva',
+            servicoId: 'servico-1',
+            dataHoraInicio: new Date('2026-10-20T16:00:00.000Z'),
+            mensagemCriacaoId: 'message-slot',
+            expiraEm: new Date(currentTime.getTime() + 30 * 60_000),
+            resumoEnviadoEm: currentTime,
+        });
+        expect(summaryStore.obterValido(phone)).toMatchObject({
+            mensagemCriacaoId: 'message-slot',
+            resumo: expectedSummary,
+        });
+        const deterministicLog = info.mock.calls.find(
+            (call) => call[0] === 'hor_resumo_deterministico',
+        );
+        const timingLog = info.mock.calls.find(
+            (call) =>
+                call[0] === 'confirmation_timing' &&
+                (call[1] as { phase?: string })?.phase === 'hor_ate_resumo',
+        );
+        expect(deterministicLog).toEqual([
+            'hor_resumo_deterministico',
+            { duracaoMs: expect.any(Number) },
+        ]);
+        expect(timingLog).toEqual([
+            'confirmation_timing',
+            { phase: 'hor_ate_resumo', durationMs: expect.any(Number) },
+        ]);
+        expect(JSON.stringify([deterministicLog, timingLog])).not.toContain(
+            phone,
+        );
+        expect(JSON.stringify([deterministicLog, timingLog])).not.toContain(
+            'João Silva',
+        );
+
+        await processarMensagemWhatsapp(
+            phone,
+            'Na verdade, pode ser às 14h',
+            'message-next',
+        );
+        const history = historyTextsFromGeminiRequest();
+        expect(history).toContain(handoffText);
+        expect(history).toContain(expectedSummary);
+    });
+
+    it.each([
+        {
+            nome: 'cliente não cadastrado',
+            cliente: null,
+            motivo: 'cliente_nao_cadastrado',
+        },
+        {
+            nome: 'nome de uma palavra',
+            cliente: { id: 'client-1', nome: 'João', telefone: phone },
+            motivo: 'nome_cadastrado_invalido',
+        },
+        {
+            nome: 'placeholder no cadastro',
+            cliente: { id: 'client-1', nome: 'Cliente', telefone: phone },
+            motivo: 'nome_cadastrado_invalido',
+        },
+    ])('falls back when $nome', async ({ cliente, motivo }) => {
+        mocks.findClient.mockResolvedValue(cliente);
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await expect(
+            tentarResumoDeterministicoInterativo({
+                phone,
+                messageId: 'message-slot',
+                servicoId: 'servico-1',
+                data: '2026-10-20',
+                horario: '13:00',
+                textoHandoff: 'Quero agendar',
+            }),
+        ).resolves.toBe(false);
+
+        expect(info).toHaveBeenCalledWith('hor_resumo_fallback', { motivo });
+        expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toBeNull();
+    });
+
+    it('uses the configured horizon instead of the default horizon', async () => {
+        mocks.findClient.mockResolvedValue({
+            id: 'client-1',
+            nome: 'João Silva',
+            telefone: phone,
+        });
+        mocks.getHorizon.mockResolvedValue({
+            horizonteDias: 1,
+            limiteAte: null,
+        });
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await expect(
+            tentarResumoDeterministicoInterativo({
+                phone,
+                messageId: 'message-slot',
+                servicoId: 'servico-1',
+                data: '2026-10-20',
+                horario: '13:00',
+                textoHandoff: 'Quero agendar',
+            }),
+        ).resolves.toBe(false);
+
+        expect(mocks.getHorizon).toHaveBeenCalledOnce();
+        expect(info).toHaveBeenCalledWith('hor_resumo_fallback', {
+            motivo: 'fora_do_horizonte',
+        });
+        expect(mocks.validateAvailability).not.toHaveBeenCalled();
+        expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        {
+            caso: 'serviço não encontrado',
+            configure: () => mocks.listServices.mockResolvedValue([]),
+            motivo: 'servico_indisponivel',
+        },
+        {
+            caso: 'disponibilidade recusada',
+            configure: () =>
+                mocks.validateAvailability.mockRejectedValue(
+                    new Error('Horário indisponível.'),
+                ),
+            motivo: 'preparacao_rejeitada',
+        },
+        {
+            caso: 'janela de confirmação curta',
+            configure: () => {
+                vi.stubEnv('MIN_ANTECEDENCIA_MINUTOS', '60');
+                vi.stubEnv('CONFIRMACAO_TOLERANCIA_MINUTOS', '50');
+            },
+            motivo: 'preparacao_rejeitada',
+            data: '2026-10-15',
+            horario: '09:10',
+        },
+    ])('falls back for $caso', async ({ configure, motivo, data, horario }) => {
+        mocks.findClient.mockResolvedValue({
+            id: 'client-1',
+            nome: 'João Silva',
+            telefone: phone,
+        });
+        configure();
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await expect(
+            tentarResumoDeterministicoInterativo({
+                phone,
+                messageId: 'message-slot',
+                servicoId: 'servico-1',
+                data: data ?? '2026-10-20',
+                horario: horario ?? '13:00',
+                textoHandoff: 'Quero agendar',
+            }),
+        ).resolves.toBe(false);
+
+        expect(info).toHaveBeenCalledWith('hor_resumo_fallback', { motivo });
+        expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toBeNull();
+    });
+
+    it('falls back without sending when preparation throws', async () => {
+        mocks.findClient.mockRejectedValue(new Error('lookup failed'));
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await expect(
+            tentarResumoDeterministicoInterativo({
+                phone,
+                messageId: 'message-slot',
+                servicoId: 'servico-1',
+                data: '2026-10-20',
+                horario: '13:00',
+                textoHandoff: 'Quero agendar',
+            }),
+        ).resolves.toBe(false);
+
+        expect(info).toHaveBeenCalledWith('hor_resumo_fallback', {
+            motivo: 'excecao',
+        });
+        expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+    });
+
+    it('confirms SIM through the existing fast path after the deterministic summary', async () => {
+        mocks.findClient.mockResolvedValue({
+            id: 'client-1',
+            nome: 'João Silva',
+            telefone: phone,
+        });
+        await tentarResumoDeterministicoInterativo({
+            phone,
+            messageId: 'message-slot',
+            servicoId: 'servico-1',
+            data: '2026-10-20',
+            horario: '13:00',
+            textoHandoff:
+                'Quero agendar: Corte no dia 20/10/2026 (terça-feira) às 13:00',
+        });
+        mocks.generateContent.mockClear();
+        mocks.sendWhatsAppText.mockClear();
+
+        await processarMensagemWhatsapp(phone, 'sim', 'message-confirm');
+
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(mocks.createBooking).toHaveBeenCalledOnce();
+        expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            'Agendamento confirmado: Corte, terça-feira, 20/10/2026, 13:00.',
+        );
+    });
+
+    it('keeps package usage out of the deterministic summary and reports it only after confirmation', async () => {
+        vi.stubEnv('VINCULO_AUTOMATICO_WHATSAPP_ENABLED', 'true');
+        mocks.findClient.mockResolvedValue({
+            id: 'client-1',
+            nome: 'João Silva',
+            telefone: phone,
+        });
+        mocks.createBookingWithResult.mockResolvedValue({
+            agendamento: booking,
+            pacote: { numero: 1, total: 4 },
+        });
+
+        await tentarResumoDeterministicoInterativo({
+            phone,
+            messageId: 'message-slot',
+            servicoId: 'servico-1',
+            data: '2026-10-20',
+            horario: '13:00',
+            textoHandoff:
+                'Quero agendar: Corte no dia 20/10/2026 (terça-feira) às 13:00',
+        });
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(mocks.sendWhatsAppText).toHaveBeenCalledTimes(1);
+
+        const summarySent = mocks.sendWhatsAppText.mock.calls[0]?.[1];
+        expect(summarySent).not.toContain('Uso 1 de 4');
+        expect(summarySent).toBe(
+            summary.replace('- Nome: Cliente', '- Nome: João Silva'),
+        );
+
+        await processarMensagemWhatsapp(phone, 'sim', 'message-confirm');
+
+        expect(mocks.sendWhatsAppText).toHaveBeenLastCalledWith(
+            phone,
+            'Agendamento confirmado: Corte, terça-feira, 20/10/2026, 13:00. Uso 1 de 4 do pacote.',
+        );
     });
 
     it('limita expiração pelo piso de confirmação e registra métricas sem PII', async () => {

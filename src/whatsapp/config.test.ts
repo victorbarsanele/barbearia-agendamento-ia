@@ -3,6 +3,7 @@ import {
     getWhatsAppProvider,
     getWhatsAppInteractiveMenuText,
     isWhatsAppInteractiveEnabled,
+    isInteractiveDeterministicSummaryEnabled,
     validateWhatsAppConfiguration,
 } from './config';
 import { getWhatsAppAllowlist } from './allowlist';
@@ -21,6 +22,17 @@ describe('WhatsApp configuration', () => {
 
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '1');
         expect(isWhatsAppInteractiveEnabled()).toBe(false);
+    });
+
+    it('keeps deterministic interactive summaries disabled unless exactly true', () => {
+        vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', '');
+        expect(isInteractiveDeterministicSummaryEnabled()).toBe(false);
+
+        vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', 'true');
+        expect(isInteractiveDeterministicSummaryEnabled()).toBe(true);
+
+        vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', '1');
+        expect(isInteractiveDeterministicSummaryEnabled()).toBe(false);
     });
 
     it('uses the default interactive menu text unless configured', () => {

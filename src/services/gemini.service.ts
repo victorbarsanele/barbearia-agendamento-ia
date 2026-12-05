@@ -3257,13 +3257,7 @@ function mensagemSemMessageId(): {
     };
 }
 
-async function prepararAgendamentoTool(
-    phone: string,
-    messageId: string | null,
-    args: PrepararAgendamentoArgs,
-    mensagensCliente: readonly string[],
-    horizonteAteConfigurado?: string,
-): Promise<{
+type ResultadoPrepararAgendamento = {
     sucesso: boolean;
     mensagem: string;
     instrucao?: string;
@@ -3274,7 +3268,20 @@ async function prepararAgendamentoTool(
     alternativas?: string[];
     servico?: string;
     duracaoMinutos?: number;
-}> {
+};
+
+type ClienteAgendamento = NonNullable<
+    Awaited<ReturnType<typeof clienteRepository.buscarPorTelefone>>
+>;
+
+async function prepararAgendamentoInterno(
+    phone: string,
+    messageId: string | null,
+    args: PrepararAgendamentoArgs,
+    mensagensCliente: readonly string[],
+    horizonteAteConfigurado?: string,
+    clienteConhecido?: ClienteAgendamento,
+): Promise<ResultadoPrepararAgendamento> {
     if (!messageId) {
         logPrepararAgendamento('sem_message_id');
         return mensagemSemMessageId();
@@ -3315,7 +3322,9 @@ async function prepararAgendamentoTool(
         };
     }
 
-    const cliente = await buscarClientePorTelefoneVariantes(telefoneCliente);
+    const cliente =
+        clienteConhecido ??
+        (await buscarClientePorTelefoneVariantes(telefoneCliente));
     let nomeCliente: string;
     if (cliente) {
         nomeCliente = cliente.nome;
@@ -3467,6 +3476,22 @@ async function prepararAgendamentoTool(
         ),
     });
     return { sucesso: true, mensagem: resumo, resumo };
+}
+
+async function prepararAgendamentoTool(
+    phone: string,
+    messageId: string | null,
+    args: PrepararAgendamentoArgs,
+    mensagensCliente: readonly string[],
+    horizonteAteConfigurado?: string,
+): Promise<ResultadoPrepararAgendamento> {
+    return prepararAgendamentoInterno(
+        phone,
+        messageId,
+        args,
+        mensagensCliente,
+        horizonteAteConfigurado,
+    );
 }
 
 type ResultadoConfirmacaoTool = {
@@ -3859,6 +3884,106 @@ async function marcarResumoEnviadoPersistente(
             evento: 'falha_ao_marcar_resumo_enviado',
             erro: describeSafeError(error),
         });
+    }
+}
+
+type MotivoFallbackResumoDeterministico =
+    | 'cliente_nao_cadastrado'
+    | 'nome_cadastrado_invalido'
+    | 'fora_do_horizonte'
+    | 'dia_semana_divergente'
+    | 'horario_indisponivel'
+    | 'servico_indisponivel'
+    | 'preparacao_rejeitada'
+    | 'excecao';
+
+function logFallbackResumoDeterministico(
+    motivo: MotivoFallbackResumoDeterministico,
+): void {
+    console.info('hor_resumo_fallback', { motivo });
+}
+
+export async function tentarResumoDeterministicoInterativo(args: {
+    phone: string;
+    messageId: string | null;
+    servicoId: string;
+    data: string;
+    horario: string;
+    textoHandoff: string;
+}): Promise<boolean> {
+    const timingStartedAt = startConfirmationTiming();
+    const startedAt = performance.now();
+
+    try {
+        const messageId = args.messageId;
+        if (!messageId) {
+            logFallbackResumoDeterministico('preparacao_rejeitada');
+            return false;
+        }
+
+        const cliente = await buscarClientePorTelefoneVariantes(args.phone);
+        if (!cliente) {
+            logFallbackResumoDeterministico('cliente_nao_cadastrado');
+            return false;
+        }
+
+        const validacaoNome = validarNomeCliente(cliente.nome);
+        if (!validacaoNome.ok) {
+            logFallbackResumoDeterministico('nome_cadastrado_invalido');
+            return false;
+        }
+
+        const horizonteTurno = await carregarContextoHorizonteTurno();
+        const dataHoraInicio = normalizeDateTimeInput(
+            `${args.data}T${args.horario}:00`,
+        );
+        const diaDaSemana = diaDaSemanaEmBrasilia(args.data);
+        const resultado = await prepararAgendamentoInterno(
+            args.phone,
+            messageId,
+            {
+                nomeCliente: validacaoNome.nome,
+                servicoId: args.servicoId,
+                dataHoraInicio,
+                diaDaSemana,
+            },
+            [validacaoNome.nome],
+            horizonteTurno.horizonteAte,
+            cliente,
+        );
+
+        if (!resultado.sucesso || !resultado.resumo) {
+            const motivo: MotivoFallbackResumoDeterministico =
+                resultado.foraDoHorizonte
+                    ? 'fora_do_horizonte'
+                    : resultado.opcoes
+                      ? 'dia_semana_divergente'
+                      : resultado.alternativas
+                        ? 'horario_indisponivel'
+                        : resultado.instrucao
+                          ? 'servico_indisponivel'
+                          : 'preparacao_rejeitada';
+            logFallbackResumoDeterministico(motivo);
+            return false;
+        }
+
+        await sendWhatsAppText(args.phone, resultado.resumo);
+        addToHistory(args.phone, 'user', args.textoHandoff);
+        addToHistory(args.phone, 'model', resultado.resumo);
+        resumoEnviadoStore.registrar(args.phone, {
+            mensagemCriacaoId: messageId,
+            resumo: resultado.resumo,
+        });
+        await marcarResumoEnviadoPersistente(args.phone, messageId);
+        console.info('hor_resumo_deterministico', {
+            duracaoMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        });
+        return true;
+    } catch {
+        logFallbackResumoDeterministico('excecao');
+        return false;
+    } finally {
+        finishConfirmationTiming('hor_ate_resumo', timingStartedAt);
     }
 }
 

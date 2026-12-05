@@ -52,4 +52,19 @@ describe('confirmation timing', () => {
 
         expect(info).not.toHaveBeenCalled();
     });
+
+    it('logs the deterministic slot-to-summary phase when enabled', async () => {
+        vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await measureConfirmationPhase('hor_ate_resumo', async () => 'ok');
+
+        expect(info).toHaveBeenCalledWith(
+            'confirmation_timing',
+            expect.objectContaining({
+                phase: 'hor_ate_resumo',
+                durationMs: expect.any(Number),
+            }),
+        );
+    });
 });

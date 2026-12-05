@@ -10,6 +10,7 @@ import {
     processarMensagemWhatsapp,
     revalidarHorarioInterativo,
     sendWhatsAppText,
+    tentarResumoDeterministicoInterativo,
     transcreverAudio,
 } from './gemini.service';
 import { reservarAvaliacaoDoDia } from '../repositories/agendamento.repository';
@@ -48,6 +49,7 @@ import { TIME_ZONE } from './horario-funcionamento';
 import { parseWhatsAppRateLimitConfig } from '../whatsapp/whatsapp-rate-limit-config';
 import {
     getWhatsAppInteractiveMenuText,
+    isInteractiveDeterministicSummaryEnabled,
     interactiveAtivoPara,
     type WhatsAppInteractiveDecision,
 } from '../whatsapp/config';
@@ -478,9 +480,24 @@ async function processarRespostaInterativa(
             return;
         }
 
+        const textoHandoff = `Quero agendar: ${disponibilidade.servico.nome} no dia ${formatarDataParaHandoff(data)} às ${horario}`;
+        if (isInteractiveDeterministicSummaryEnabled()) {
+            const resumoEnviado = await tentarResumoDeterministicoInterativo({
+                phone,
+                messageId: message.messageId,
+                servicoId: disponibilidade.servico.id,
+                data,
+                horario,
+                textoHandoff,
+            });
+            if (resumoEnviado) {
+                return;
+            }
+        }
+
         await processarTextoDeCliente(
             phone,
-            `Quero agendar: ${disponibilidade.servico.nome} no dia ${formatarDataParaHandoff(data)} às ${horario}`,
+            textoHandoff,
             message.messageId,
             usageContext,
             true,
