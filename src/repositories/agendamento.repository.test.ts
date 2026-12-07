@@ -1,5 +1,6 @@
 import {
     OrigemConclusaoAgendamento,
+    OrigemAgendamento,
     StatusAgendamento,
     StatusPacoteCliente,
 } from '@prisma/client';
@@ -12,6 +13,7 @@ import {
     atualizarPacoteClienteId,
     bloquearDiasAgendaNaTransacao,
     concluirComPacote,
+    criarNaTransacao,
     estornarConclusaoAutomatica,
     isViolacaoDeSobreposicao,
     listarPendentesParaAgendamentoAutoConclusao,
@@ -684,6 +686,53 @@ describe('agendamento.repository.prepararEncaixeDaAtualizacaoNaTransacao', () =>
         dataHoraFim: fim,
         status: StatusAgendamento.AGENDADO,
     };
+
+    describe('agendamento.repository confirmation timing', () => {
+        it('emite fases fixas de lock, sobreposição e insert sem PII', async () => {
+            vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
+            const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+            const tx = {
+                $executeRaw: vi.fn().mockResolvedValue(1),
+                agendamento: {
+                    findMany: vi.fn().mockResolvedValue([]),
+                    create: vi.fn().mockResolvedValue({ id: 'agendamento-1' }),
+                },
+            };
+
+            try {
+                await criarNaTransacao(tx as never, {
+                    clienteId: 'cliente-privado',
+                    servicoId: 'servico-1',
+                    origem: OrigemAgendamento.WHATSAPP_IA,
+                    dataHoraInicio: new Date('2026-07-24T13:00:00.000Z'),
+                    dataHoraFim: new Date('2026-07-24T13:30:00.000Z'),
+                    status: StatusAgendamento.AGENDADO,
+                });
+
+                const records = info.mock.calls
+                    .filter(([event]) => event === 'confirmation_timing')
+                    .map(([, fields]) => fields as Record<string, unknown>);
+                expect(records.map((record) => record.phase)).toEqual([
+                    'lock_dia',
+                    'sobreposicao',
+                    'insert',
+                ]);
+                expect(
+                    records.every(
+                        (record) =>
+                            Object.keys(record).sort().join(',') ===
+                            'durationMs,phase',
+                    ),
+                ).toBe(true);
+                expect(JSON.stringify(records)).not.toContain(
+                    'cliente-privado',
+                );
+            } finally {
+                info.mockRestore();
+                vi.unstubAllEnvs();
+            }
+        });
+    });
 
     function criarTxUpdate(intervalos: object[]) {
         return {

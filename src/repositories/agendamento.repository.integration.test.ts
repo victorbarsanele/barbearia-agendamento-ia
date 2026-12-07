@@ -1133,6 +1133,110 @@ describe('agendamento.repository integração concorrência', () => {
         });
     });
 
+    it('cria Gemini sem pacote pelo fluxo normal quando não há ciclo ativo', async () => {
+        vi.stubEnv('VINCULO_AUTOMATICO_WHATSAPP_ENABLED', 'true');
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        const resultado = await criarAgendamentoGemini(horarioUnico());
+
+        expect(resultado.pacote).toBeUndefined();
+        expect(resultado.agendamento).toMatchObject({
+            origem: OrigemAgendamento.WHATSAPP_IA,
+            pacoteClienteId: null,
+            numeroNoPacote: null,
+        });
+        expect(info).toHaveBeenCalledWith(
+            JSON.stringify({
+                evento: 'vinculo_automatico_whatsapp_fallback',
+                motivo: 'SEM_CICLO',
+            }),
+        );
+        await expect(
+            prisma.pacoteCliente.count({
+                where: { clienteId: entidades.clienteId },
+            }),
+        ).resolves.toBe(0);
+        info.mockRestore();
+    });
+
+    it('serializa confirmações simultâneas no mesmo horário sem criar sobreposição', async () => {
+        vi.stubEnv('VINCULO_AUTOMATICO_WHATSAPP_ENABLED', 'true');
+        const inicio = horarioUnico();
+
+        const resultados = await Promise.allSettled([
+            criarAgendamentoGemini(inicio),
+            criarAgendamentoGemini(inicio),
+        ]);
+
+        expect(
+            resultados.filter((resultado) => resultado.status === 'fulfilled'),
+        ).toHaveLength(1);
+        const rejeitados = resultados.filter(
+            (resultado) => resultado.status === 'rejected',
+        );
+        expect(rejeitados).toHaveLength(1);
+        expect(rejeitados[0]).toMatchObject({
+            reason: { statusCode: 409 },
+        });
+        await expect(
+            prisma.agendamento.count({
+                where: {
+                    clienteId: entidades.clienteId,
+                    dataHoraInicio: inicio,
+                    status: { not: StatusAgendamento.CANCELADO },
+                },
+            }),
+        ).resolves.toBe(1);
+    });
+
+    it('serializa confirmação Gemini contra POST /pacotes/vincular', async () => {
+        vi.stubEnv('VINCULO_AUTOMATICO_WHATSAPP_ENABLED', 'true');
+        const pacoteId = await criarPacoteCatalogo(2);
+        const inicio = horarioUnico();
+
+        const resultados = await Promise.allSettled([
+            criarAgendamentoGemini(inicio),
+            pacoteService.vincularCliente({
+                clienteId: entidades.clienteId,
+                pacoteId,
+            }),
+        ]);
+
+        expect(
+            resultados.filter((resultado) => resultado.status === 'fulfilled'),
+        ).toHaveLength(2);
+        const confirmacao = resultados[0];
+        expect(confirmacao.status).toBe('fulfilled');
+        if (confirmacao.status !== 'fulfilled') return;
+
+        const cicloAtivo = await prisma.pacoteCliente.findFirst({
+            where: {
+                clienteId: entidades.clienteId,
+                status: 'ATIVO',
+            },
+        });
+        expect(cicloAtivo).not.toBeNull();
+        expect([null, cicloAtivo!.id]).toContain(
+            confirmacao.value.agendamento.pacoteClienteId,
+        );
+        await expect(
+            prisma.agendamento.count({
+                where: {
+                    clienteId: entidades.clienteId,
+                    dataHoraInicio: inicio,
+                },
+            }),
+        ).resolves.toBe(1);
+        await expect(
+            prisma.pacoteCliente.count({
+                where: {
+                    clienteId: entidades.clienteId,
+                    status: 'ATIVO',
+                },
+            }),
+        ).resolves.toBe(1);
+    });
+
     it('flag desligada mantém Gemini avulso e flag ligada não altera painel', async () => {
         await criarCicloComSaldos([
             {
