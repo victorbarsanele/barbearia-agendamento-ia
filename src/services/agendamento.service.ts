@@ -937,6 +937,29 @@ function registrarFallbackVinculoAutomaticoWhatsapp(
     );
 }
 
+async function obterMotivoFallbackVinculoAutomaticoWhatsapp(
+    clienteId: string,
+    servicoId: string,
+): Promise<MotivoFallbackVinculoAutomaticoWhatsapp | null> {
+    const pacoteCliente =
+        await pacoteClienteRepository.buscarAtivoPorClienteId(clienteId);
+    if (!pacoteCliente) {
+        return MotivoFallbackVinculoAutomaticoWhatsapp.SEM_CICLO;
+    }
+
+    const saldoServico = pacoteCliente.servicos.find(
+        (item) => item.servicoId === servicoId,
+    );
+    if (!saldoServico) {
+        return MotivoFallbackVinculoAutomaticoWhatsapp.SERVICO_FORA_DO_PACOTE;
+    }
+    if (saldoServico.quantidadeRestante <= 0) {
+        return MotivoFallbackVinculoAutomaticoWhatsapp.SEM_SALDO;
+    }
+
+    return null;
+}
+
 async function criarComVinculoAutomaticoWhatsappNaTransacao(
     tx: Prisma.TransactionClient,
     dados: Parameters<typeof agendamentoRepository.criarNaTransacao>[1],
@@ -1129,30 +1152,62 @@ async function criarComResultadoInterno(
                         }
                       : data.origem === 'GEMINI' &&
                           getVinculoAutomaticoWhatsappEnabled()
-                        ? await pacoteClienteRepository.transacionar(
-                              async (tx) => {
-                                  await agendamentoRepository.bloquearDiasAgendaNaTransacao(
-                                      tx,
-                                      [dataHoraInicio],
+                        ? await (async () => {
+                              const motivoFallback =
+                                  await measureConfirmationPhase(
+                                      'pre_check_pacote',
+                                      () =>
+                                          obterMotivoFallbackVinculoAutomaticoWhatsapp(
+                                              dados.clienteId,
+                                              dados.servicoId,
+                                          ),
                                   );
-                                  const encaixe =
-                                      await agendamentoRepository.validarSobreposicaoNaTransacao(
+                              if (motivoFallback) {
+                                  registrarFallbackVinculoAutomaticoWhatsapp(
+                                      motivoFallback,
+                                  );
+                                  return {
+                                      agendamento:
+                                          await agendamentoRepository.criar(
+                                              dados,
+                                          ),
+                                  };
+                              }
+
+                              return pacoteClienteRepository.transacionar(
+                                  async (tx) => {
+                                      await measureConfirmationPhase(
+                                          'lock_dia',
+                                          () =>
+                                              agendamentoRepository.bloquearDiasAgendaNaTransacao(
+                                                  tx,
+                                                  [dataHoraInicio],
+                                              ),
+                                      );
+                                      const encaixe =
+                                          await measureConfirmationPhase(
+                                              'sobreposicao',
+                                              () =>
+                                                  agendamentoRepository.validarSobreposicaoNaTransacao(
+                                                      tx,
+                                                      {
+                                                          dataHoraInicio,
+                                                          dataHoraFim,
+                                                          clienteId:
+                                                              data.clienteId,
+                                                      },
+                                                  ),
+                                          );
+                                      return criarComVinculoAutomaticoWhatsappNaTransacao(
                                           tx,
                                           {
-                                              dataHoraInicio,
-                                              dataHoraFim,
-                                              clienteId: data.clienteId,
+                                              ...dados,
+                                              encaixe,
                                           },
                                       );
-                                  return criarComVinculoAutomaticoWhatsappNaTransacao(
-                                      tx,
-                                      {
-                                          ...dados,
-                                          encaixe,
-                                      },
-                                  );
-                              },
-                          )
+                                  },
+                              );
+                          })()
                         : {
                               agendamento: permitirEncaixe
                                   ? await agendamentoRepository.criar(
@@ -1168,7 +1223,9 @@ async function criarComResultadoInterno(
                 ? StatusPacoteCliente.ATIVO
                 : null,
         );
-        await enfileirarSemFalhar([resultado.agendamento.id]);
+        await measureConfirmationPhase('outbox', () =>
+            enfileirarSemFalhar([resultado.agendamento.id]),
+        );
         return resultado;
     } catch (error) {
         if (error instanceof AppError) {

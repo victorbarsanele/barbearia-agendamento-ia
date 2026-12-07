@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ sendWhatsAppText: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+    sendWhatsAppText: vi.fn(),
+    buscarServico: vi.fn(),
+}));
 
 vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
     registrarLimpadorResumoEnviado: vi.fn(),
     sendWhatsAppText: mocks.sendWhatsAppText,
+}));
+vi.mock('../repositories/servico.repository', () => ({
+    buscarPorId: mocks.buscarServico,
 }));
 
 import { EstadoEscalonamento } from '@prisma/client';
@@ -55,7 +61,7 @@ async function seedDraft(
     const createdAt = new Date(
         now.getTime() - (options.idadeMs ?? 10 * 60_000),
     );
-    return repository.salvar({
+    const draft = await repository.salvar({
         telefoneSessao: telefone,
         nomeCliente: 'Nome privado',
         telefoneCliente: telefone,
@@ -69,6 +75,12 @@ async function seedDraft(
             now.getTime() + (options.expiracaoMs ?? 20 * 60_000),
         ),
     });
+    await repository.marcarResumoEnviado(
+        telefone,
+        draft.mensagemCriacaoId,
+        now,
+    );
+    return draft;
 }
 
 beforeEach(() => {
@@ -81,6 +93,7 @@ beforeEach(() => {
     setEscalationStateRepository(escalationRepository);
     escalationRepository.obter = vi.fn().mockResolvedValue(null);
     mocks.sendWhatsAppText.mockResolvedValue(undefined);
+    mocks.buscarServico.mockResolvedValue({ id: 'servico-1', nome: 'Corte' });
     addToHistorySpy = vi.spyOn(geminiService, 'addToHistory');
     infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -118,25 +131,37 @@ describe('pending booking reminder job', () => {
         expect(__testables.getReminderDelayMs()).toBe(120_000);
     });
 
-    it('envia lembrete a rascunho elegível e registra no histórico', async () => {
+    it('envia lembrete com serviço e horário e registra no histórico', async () => {
         await seedDraft();
-        await repository.marcarResumoEnviado(phone, 'message-created', now);
-        await repository.invalidarResumoEnviado(phone, now);
 
         await processarCicloLembretes();
 
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             phone,
-            __testables.REMINDER_TEXT,
+            expect.stringContaining('Corte, terça-feira 20/10/2026, às 13:10'),
             { preservePendingAgendamento: true },
         );
+        const textoEnviado = mocks.sendWhatsAppText.mock.calls[0][1];
         expect(addToHistorySpy).toHaveBeenCalledWith(
             phone,
             'model',
-            __testables.REMINDER_TEXT,
+            textoEnviado,
         );
         await expect(repository.obterValido(phone, now)).resolves.toMatchObject(
             { lembreteEnviadoEm: now, resumoEnviadoEm: now },
+        );
+    });
+
+    it('conclui o claim sem enviar quando o resumo foi invalidado', async () => {
+        await seedDraft();
+        await repository.invalidarResumoEnviado(phone, now);
+
+        await processarCicloLembretes();
+        await processarCicloLembretes();
+
+        expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+        await expect(repository.obterValido(phone, now)).resolves.toMatchObject(
+            { lembreteEnviadoEm: now, resumoEnviadoEm: null },
         );
     });
 
@@ -232,7 +257,7 @@ describe('pending booking reminder job', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenNthCalledWith(
             2,
             '5511888888888',
-            __testables.REMINDER_TEXT,
+            expect.stringContaining('Corte, terça-feira 20/10/2026'),
             { preservePendingAgendamento: true },
         );
         expect(errorSpy).toHaveBeenCalledWith(
@@ -273,7 +298,7 @@ describe('pending booking reminder job', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenCalledTimes(1);
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             phone,
-            __testables.REMINDER_TEXT,
+            expect.stringContaining('Corte, terça-feira 20/10/2026'),
             { preservePendingAgendamento: true },
         );
 
@@ -304,7 +329,7 @@ describe('pending booking reminder job', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenCalledTimes(1);
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             otherPhone,
-            __testables.REMINDER_TEXT,
+            expect.stringContaining('Corte, terça-feira 20/10/2026'),
             { preservePendingAgendamento: true },
         );
     });

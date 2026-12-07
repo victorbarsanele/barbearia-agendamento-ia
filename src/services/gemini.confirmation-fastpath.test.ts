@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     findClient: vi.fn(),
     listClients: vi.fn(),
     listServices: vi.fn(),
+    findService: vi.fn(),
     generateContent: vi.fn(),
     sendWhatsAppText: vi.fn(),
     sendWhatsAppInteractive: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock('../repositories/cliente.repository', () => ({
     }),
 }));
 vi.mock('../repositories/servico.repository', () => ({
+    buscarPorId: mocks.findService,
     listarTodos: mocks.listServices,
 }));
 vi.mock('../repositories/pacote.repository', () => ({
@@ -201,18 +203,20 @@ class InMemoryPendingRepository implements PendingAgendamentoRepository {
 
     async reivindicarLembrete(
         telefoneSessao: string,
+        mensagemCriacaoId: string,
         agora: Date,
     ): Promise<boolean> {
         const draft = this.drafts.get(telefoneSessao);
         if (
             !draft ||
+            draft.mensagemCriacaoId !== mensagemCriacaoId ||
             draft.lembreteEnviadoEm != null ||
             draft.expiraEm <= agora
         ) {
             return false;
         }
         draft.lembreteEnviadoEm = agora;
-        return true;
+        return draft.resumoEnviadoEm != null;
     }
 
     async marcarResumoEnviado(
@@ -397,6 +401,7 @@ beforeEach(() => {
             permiteExtensaoFechamento: false,
         },
     ]);
+    mocks.findService.mockResolvedValue({ id: 'servico-1', nome: 'Corte' });
     mocks.validateAvailability.mockResolvedValue({
         dataHoraInicio: draftValues.dataHoraInicio,
         dataHoraFim: new Date('2026-10-20T16:30:00.000Z'),
@@ -437,6 +442,7 @@ describe('gemini confirmation fast path', () => {
             expiresAt,
             new Date(currentTime.getTime() - 10 * 60_000),
         );
+        await seedSummary();
         mocks.generateContent.mockResolvedValueOnce({
             text: 'Resposta Gemini.',
         });
@@ -447,6 +453,7 @@ describe('gemini confirmation fast path', () => {
             pendingRepository.obterValido(phone, currentTime),
         ).resolves.toMatchObject({
             lembreteEnviadoEm: currentTime,
+            resumoEnviadoEm: null,
             expiraEm: expiresAt,
         });
         mocks.sendWhatsAppText.mockClear();
@@ -456,7 +463,42 @@ describe('gemini confirmation fast path', () => {
         expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
         await expect(
             pendingRepository.obterValido(phone, currentTime),
-        ).resolves.toMatchObject({ expiraEm: expiresAt });
+        ).resolves.toMatchObject({
+            expiraEm: expiresAt,
+            lembreteEnviadoEm: currentTime,
+            resumoEnviadoEm: null,
+        });
+    });
+
+    it('mantém a confirmação após o lembrete e confirma ao receber Sim', async () => {
+        await seedDraft(
+            new Date(currentTime.getTime() + 30 * 60_000),
+            new Date(currentTime.getTime() - 10 * 60_000),
+        );
+        await seedSummary();
+
+        await processarCicloLembretes();
+
+        expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Corte, terça-feira 20/10/2026, às 13:00'),
+        );
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toMatchObject({ resumoEnviadoEm: currentTime });
+
+        mocks.generateContent.mockClear();
+        await processarMensagemWhatsapp(
+            phone,
+            'sim',
+            'message-confirm-reminder',
+        );
+
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(mocks.createBooking).toHaveBeenCalledOnce();
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toBeNull();
     });
 
     it('envia resumo do backend após prepararAgendamento, não texto do Gemini', async () => {

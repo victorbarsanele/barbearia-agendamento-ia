@@ -15,6 +15,7 @@ import {
     intervaloDoDiaEmBrasilia,
 } from '../utils/dia-semana';
 import { avaliarElegibilidadeAvaliacao } from '../services/comprovante-midia';
+import { measureConfirmationPhase } from '../utils/confirmation-timing';
 import * as clienteRepository from './cliente.repository';
 import * as pacoteRepository from './pacote.repository';
 
@@ -157,14 +158,18 @@ export async function prepararEncaixeNaTransacao(
     permitirEncaixe = false,
     ignorarAgendamentoId?: string,
 ): Promise<boolean> {
-    await bloquearDiasAgendaNaTransacao(tx, [data.dataHoraInicio]);
-    return validarSobreposicaoNaTransacao(tx, {
-        dataHoraInicio: data.dataHoraInicio,
-        dataHoraFim: data.dataHoraFim,
-        ignorarAgendamentoId,
-        clienteId: data.clienteId,
-        permitirEncaixe,
-    });
+    await measureConfirmationPhase('lock_dia', () =>
+        bloquearDiasAgendaNaTransacao(tx, [data.dataHoraInicio]),
+    );
+    return measureConfirmationPhase('sobreposicao', () =>
+        validarSobreposicaoNaTransacao(tx, {
+            dataHoraInicio: data.dataHoraInicio,
+            dataHoraFim: data.dataHoraFim,
+            ignorarAgendamentoId,
+            clienteId: data.clienteId,
+            permitirEncaixe,
+        }),
+    );
 }
 
 export async function prepararEncaixeDaAtualizacaoNaTransacao(
@@ -471,10 +476,12 @@ export async function criarNaTransacao(
             data,
             permitirEncaixe,
         );
-        return await tx.agendamento.create({
-            data: { ...data, encaixe },
-            include: includeRelacoes,
-        });
+        return await measureConfirmationPhase('insert', () =>
+            tx.agendamento.create({
+                data: { ...data, encaixe },
+                include: includeRelacoes,
+            }),
+        );
     } catch (error) {
         if (isViolacaoDeSobreposicao(error)) {
             throw new AppError('Já existe um agendamento nesse horário.', 409, {

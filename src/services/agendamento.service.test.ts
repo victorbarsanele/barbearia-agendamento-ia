@@ -369,6 +369,7 @@ describe('agendamento.service.criar', () => {
             expect.arrayContaining([
                 'validacao_disponibilidade',
                 'criacao_transacao',
+                'outbox',
             ]),
         );
         expect(
@@ -2674,15 +2675,15 @@ describe('agendamento.service vínculo automático WhatsApp', () => {
             numeroNoPacote: 2,
         });
         expect(
-            vi.mocked(clienteRepository.bloquearParaCriacaoDePacote).mock
+            vi.mocked(pacoteClienteRepository.buscarAtivoPorClienteId).mock
                 .invocationCallOrder[0],
         ).toBeLessThan(
-            vi.mocked(pacoteClienteRepository.buscarAtivoPorClienteId).mock
+            vi.mocked(clienteRepository.bloquearParaCriacaoDePacote).mock
                 .invocationCallOrder[0]!,
         );
         expect(
             vi.mocked(pacoteClienteRepository.buscarAtivoPorClienteId).mock
-                .invocationCallOrder[0],
+                .invocationCallOrder[1],
         ).toBeLessThan(
             vi.mocked(
                 agendamentoRepository.reservarNumeroNoPacoteOportunistaNaTransacao,
@@ -2782,6 +2783,9 @@ describe('agendamento.service vínculo automático WhatsApp', () => {
         vi.mocked(
             pacoteClienteRepository.buscarAtivoPorClienteId,
         ).mockResolvedValue(caso.pacoteCliente as never);
+        vi.mocked(agendamentoRepository.criar).mockResolvedValue(
+            agendamentoAtual,
+        );
         vi.mocked(
             agendamentoRepository.reservarNumeroNoPacoteOportunistaNaTransacao,
         ).mockResolvedValue(null);
@@ -2794,14 +2798,24 @@ describe('agendamento.service vínculo automático WhatsApp', () => {
             await agendamentoService.criarComResultado(dadosGemini);
 
         expect(resultado.pacote).toBeUndefined();
-        expect(agendamentoRepository.criarNaTransacao).toHaveBeenCalledOnce();
-        expect(
-            vi.mocked(agendamentoRepository.criarNaTransacao).mock
-                .calls[0]?.[1],
-        ).toMatchObject({
-            pacoteClienteId: null,
-            numeroNoPacote: null,
-        });
+        if (caso.motivo === 'SEM_NUMERO_LIVRE') {
+            expect(
+                agendamentoRepository.criarNaTransacao,
+            ).toHaveBeenCalledOnce();
+            expect(agendamentoRepository.criar).not.toHaveBeenCalled();
+        } else {
+            expect(agendamentoRepository.criar).toHaveBeenCalledOnce();
+            expect(
+                pacoteClienteRepository.buscarAtivoPorClienteId,
+            ).toHaveBeenCalledOnce();
+            expect(pacoteClienteRepository.transacionar).not.toHaveBeenCalled();
+            expect(
+                clienteRepository.bloquearParaCriacaoDePacote,
+            ).not.toHaveBeenCalled();
+            expect(
+                agendamentoRepository.criarNaTransacao,
+            ).not.toHaveBeenCalled();
+        }
         expect(
             agendamentoRepository.reservarNumeroNoPacoteOportunistaNaTransacao,
         ).toHaveBeenCalledTimes(caso.reservaOportunista ? 1 : 0);
@@ -2813,6 +2827,39 @@ describe('agendamento.service vínculo automático WhatsApp', () => {
         );
         expect(String(log.mock.calls[0]?.[0])).not.toContain(clienteBase.id);
         log.mockRestore();
+    });
+
+    it('mede pré-checagem e outbox com fases fixas sem registrar PII', async () => {
+        vi.stubEnv('VINCULO_AUTOMATICO_WHATSAPP_ENABLED', 'true');
+        vi.stubEnv('CONFIRMATION_TIMING_ENABLED', 'true');
+        vi.mocked(
+            pacoteClienteRepository.buscarAtivoPorClienteId,
+        ).mockResolvedValue(null);
+        vi.mocked(agendamentoRepository.criar).mockResolvedValue(
+            agendamentoAtual,
+        );
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+        await agendamentoService.criarComResultado(dadosGemini);
+
+        const records = info.mock.calls
+            .filter(([event]) => event === 'confirmation_timing')
+            .map(([, fields]) => fields as Record<string, unknown>);
+        expect(records.map((record) => record.phase)).toEqual(
+            expect.arrayContaining([
+                'pre_check_pacote',
+                'criacao_transacao',
+                'outbox',
+            ]),
+        );
+        expect(
+            records.every(
+                (record) =>
+                    Object.keys(record).sort().join(',') === 'durationMs,phase',
+            ),
+        ).toBe(true);
+        expect(JSON.stringify(records)).not.toContain(clienteBase.id);
+        info.mockRestore();
     });
 
     it('não transforma conflito do INSERT em fallback avulso', async () => {

@@ -1,4 +1,5 @@
 import { EstadoEscalonamento } from '@prisma/client';
+import { formatInTimeZone } from 'date-fns-tz';
 import {
     getPendingAgendamentoRepository,
     REMINDER_MIN_EXPIRY_MARGIN_MS,
@@ -11,13 +12,14 @@ import { getEscalationStateRepository } from '../repositories/escalation-state.r
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import { sendWhatsAppText } from '../whatsapp/whatsapp-outbound.service';
 import { normalizarTelefone } from '../utils/telefone';
+import { diaDaSemanaEmBrasilia, nomeDiaDaSemana } from '../utils/dia-semana';
+import { buscarPorId } from '../repositories/servico.repository';
 import { addToHistory } from './gemini.service';
 
 const DEFAULT_REMINDER_DELAY_MS = 10 * 60 * 1000;
 const DEFAULT_SAFETY_SWEEP_MS = 60 * 60 * 1000;
 const MIN_SAFETY_SWEEP_MS = 60 * 1000;
-const REMINDER_TEXT =
-    'Oi! Ainda está por aí? Seu horário ainda não está marcado: *responda SIM* para confirmar o resumo acima, ou me diga o que mudar.';
+const TIME_ZONE = 'America/Sao_Paulo';
 
 let stopReminderScheduler: (() => void) | undefined;
 let cycleRunning = false;
@@ -99,6 +101,21 @@ function logDraftFailure(event: string): void {
     });
 }
 
+function construirTextoLembrete(
+    draft: PendingAgendamento,
+    nomeServico: string,
+): string {
+    const dia = nomeDiaDaSemana(diaDaSemanaEmBrasilia(draft.dataHoraInicio));
+    const data = formatInTimeZone(
+        draft.dataHoraInicio,
+        TIME_ZONE,
+        'dd/MM/yyyy',
+    );
+    const hora = formatInTimeZone(draft.dataHoraInicio, TIME_ZONE, 'HH:mm');
+
+    return `Oi! Seu horário ainda não está marcado: ${nomeServico}, ${dia} ${data}, às ${hora}. Responda *SIM* para confirmar esse horário, ou me diga o que mudar.`;
+}
+
 async function removerExpirados(
     drafts: PendingAgendamento[],
     agora: Date,
@@ -138,6 +155,7 @@ async function enviarLembretes(
             if (
                 !(await repository.reivindicarLembrete(
                     draft.telefoneSessao,
+                    draft.mensagemCriacaoId,
                     agora,
                 ))
             ) {
@@ -146,6 +164,15 @@ async function enviarLembretes(
 
             const telefone = normalizarTelefone(draft.telefoneSessao);
             if (!telefone) continue;
+
+            const draftAtual = await repository.obterValido(telefone, agora);
+            if (
+                !draftAtual ||
+                draftAtual.mensagemCriacaoId !== draft.mensagemCriacaoId ||
+                draftAtual.resumoEnviadoEm == null
+            ) {
+                continue;
+            }
 
             const estado = await getEscalationStateRepository().obter(
                 telefone,
@@ -160,18 +187,20 @@ async function enviarLembretes(
                 continue;
             }
 
-            await sendWhatsAppText(telefone, REMINDER_TEXT, {
+            const servico = await buscarPorId(draftAtual.servicoId);
+            if (!servico) {
+                logDraftFailure('servico_indisponivel_lembrete');
+                continue;
+            }
+
+            const textoLembrete = construirTextoLembrete(
+                draftAtual,
+                servico.nome,
+            );
+            await sendWhatsAppText(telefone, textoLembrete, {
                 preservePendingAgendamento: true,
             });
-            const resumoMarcado = await repository.marcarResumoEnviado(
-                telefone,
-                draft.mensagemCriacaoId,
-                agora,
-            );
-            if (!resumoMarcado) {
-                logDraftFailure('falha_ao_marcar_resumo_lembrete');
-            }
-            addToHistory(telefone, 'model', REMINDER_TEXT);
+            addToHistory(telefone, 'model', textoLembrete);
         } catch {
             logDraftFailure('falha_ao_enviar_lembrete');
         }
@@ -357,7 +386,7 @@ export function iniciarJobLembretesRascunho(): () => void {
 export const __testables = {
     DEFAULT_SAFETY_SWEEP_MS,
     MIN_SAFETY_SWEEP_MS,
-    REMINDER_TEXT,
+    construirTextoLembrete,
     getReminderDelayMs,
     getSafetySweepMs,
     obterProximoVencimento,
