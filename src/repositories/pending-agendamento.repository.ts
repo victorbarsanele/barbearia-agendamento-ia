@@ -82,6 +82,10 @@ export interface PendingAgendamentoRepository {
         mensagemCriacaoId: string,
         agora: Date,
     ): Promise<boolean>;
+    invalidarResumoEnviado(
+        telefoneSessao: string,
+        agora: Date,
+    ): Promise<boolean>;
     listarExpirados(agora: Date): Promise<PendingAgendamento[]>;
     apagarExpirado(telefoneSessao: string, agora: Date): Promise<boolean>;
     apagar(telefoneSessao: string): Promise<boolean>;
@@ -270,6 +274,22 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
         return true;
     }
 
+    async invalidarResumoEnviado(
+        telefoneSessao: string,
+        agora: Date,
+    ): Promise<boolean> {
+        const prisma = await this.getPrisma();
+        const result = await prisma.rascunhoAgendamento.updateMany({
+            where: {
+                telefoneSessao,
+                expiraEm: { gt: agora },
+                resumoEnviadoEm: { not: null },
+            },
+            data: { resumoEnviadoEm: null },
+        });
+        return result.count > 0;
+    }
+
     async listarExpirados(agora: Date): Promise<PendingAgendamento[]> {
         const prisma = await this.getPrisma();
         return prisma.rascunhoAgendamento.findMany({
@@ -304,6 +324,7 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
             WHERE "telefoneSessao" = ${telefoneSessao}
               AND "expiraEm" > ${agora}
               AND "mensagemCriacaoId" <> ${messageIdAtual}
+              AND "resumoEnviadoEm" IS NOT NULL
             RETURNING
                 "telefoneSessao",
                 "nomeCliente",
@@ -372,6 +393,7 @@ export class InMemoryPendingAgendamentoRepository implements PendingAgendamentoR
         if (
             !draft ||
             draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null ||
             draft.mensagemCriacaoId === messageIdAtual
         ) {
             return null;
@@ -442,6 +464,22 @@ export class InMemoryPendingAgendamentoRepository implements PendingAgendamentoR
             tipo: 'resumo_marcado',
             telefoneSessao,
         });
+        return true;
+    }
+
+    async invalidarResumoEnviado(
+        telefoneSessao: string,
+        agora: Date,
+    ): Promise<boolean> {
+        const draft = this.drafts.get(telefoneSessao);
+        if (
+            !draft ||
+            draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null
+        ) {
+            return false;
+        }
+        draft.resumoEnviadoEm = null;
         return true;
     }
 

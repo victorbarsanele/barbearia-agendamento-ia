@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     listServices: vi.fn(),
     generateContent: vi.fn(),
     sendWhatsAppText: vi.fn(),
+    sendWhatsAppInteractive: vi.fn(),
+    consumirContextoRemarcacao: vi.fn().mockResolvedValue(null),
     createBookingWithResult: vi.fn(),
     getHorizon: vi.fn(),
     transcribeAudio: vi.fn(),
@@ -66,8 +68,15 @@ vi.mock('./agendamento.service', () => ({
 vi.mock('./horario-funcionamento.service', () => ({
     carregarConfiguracao: vi.fn().mockResolvedValue(null),
 }));
-vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
+vi.mock('../whatsapp/evolution-outbound.adapter', () => ({
     sendWhatsAppText: mocks.sendWhatsAppText,
+}));
+vi.mock('../whatsapp/ycloud-outbound.adapter', () => ({
+    sendYCloudText: mocks.sendWhatsAppText,
+    sendYCloudInteractive: mocks.sendWhatsAppInteractive,
+}));
+vi.mock('./lembrete-agendamento.service', () => ({
+    consumirContextoRemarcacao: mocks.consumirContextoRemarcacao,
 }));
 vi.mock('./whatsapp-notification.service', () => ({
     enviarNotificacaoWhatsApp: mocks.enviarNotificacaoWhatsApp,
@@ -159,6 +168,7 @@ class InMemoryPendingRepository implements PendingAgendamentoRepository {
         if (
             !draft ||
             draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null ||
             draft.mensagemCriacaoId === messageIdAtual
         ) {
             return null;
@@ -222,6 +232,22 @@ class InMemoryPendingRepository implements PendingAgendamentoRepository {
         return true;
     }
 
+    async invalidarResumoEnviado(
+        telefoneSessao: string,
+        agora: Date,
+    ): Promise<boolean> {
+        const draft = this.drafts.get(telefoneSessao);
+        if (
+            !draft ||
+            draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null
+        ) {
+            return false;
+        }
+        draft.resumoEnviadoEm = null;
+        return true;
+    }
+
     async listarExpirados(agora: Date): Promise<PendingAgendamento[]> {
         return [...this.drafts.values()]
             .filter((draft) => draft.expiraEm < agora)
@@ -282,10 +308,10 @@ function seedDraft(
     });
 }
 
-async function seedSummary(): Promise<void> {
+async function seedSummary(resumo = summary): Promise<void> {
     summaryStore.registrar(phone, {
         mensagemCriacaoId: creationId,
-        resumo: summary,
+        resumo,
     });
     await pendingRepository.marcarResumoEnviado(phone, creationId, currentTime);
 }
@@ -339,6 +365,7 @@ beforeEach(() => {
     vi.stubEnv('AVISO_CURTO_PRAZO_MINUTOS', '60');
     vi.stubEnv('BARBER_PHONE', '');
     vi.stubEnv('WHATSAPP_ALLOWLIST', '');
+    vi.stubEnv('WHATSAPP_PROVIDER', 'evolution');
 
     pendingRepository = new InMemoryPendingRepository();
     summaryStore = new ResumoEnviadoStore({ now: () => currentTime });
@@ -481,6 +508,84 @@ describe('gemini confirmation fast path', () => {
         const history = historyTextsFromGeminiRequest(2);
         expect(history).toContain(expectedSummary);
         expect(history).not.toContain('Resumo reescrito pelo Gemini.');
+    });
+
+    it('does not confirm a stale 10:00 draft after Gemini offered 15:00', async () => {
+        const staleTime = new Date('2026-10-15T13:00:00.000Z');
+        const staleSummary = summary.replace(
+            'terça-feira, 20/10/2026, às 13:00',
+            'quinta-feira, 15/10/2026, às 10:00',
+        );
+        await seedDraft(
+            new Date(currentTime.getTime() + 30 * 60_000),
+            currentTime,
+            staleTime,
+        );
+        await seedSummary(staleSummary);
+        mocks.generateContent.mockResolvedValueOnce({
+            text: 'Posso oferecer 15:00. Deseja agendar nesse horário?',
+        });
+
+        await processarMensagemWhatsapp(
+            phone,
+            'na verdade pode ser mais tarde',
+            'message-change-time',
+        );
+
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(mocks.createBooking).not.toHaveBeenCalled();
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toMatchObject({
+            dataHoraInicio: staleTime,
+            resumoEnviadoEm: null,
+        });
+
+        mocks.validateAvailability.mockResolvedValueOnce({
+            dataHoraInicio: new Date('2026-10-15T18:00:00.000Z'),
+            dataHoraFim: new Date('2026-10-15T18:30:00.000Z'),
+        });
+        mocks.generateContent
+            .mockResolvedValueOnce({
+                functionCalls: [
+                    {
+                        name: 'prepararAgendamento',
+                        id: 'prepare-offered-15',
+                        args: {
+                            nomeCliente: 'João Silva',
+                            servicoId: 'servico-1',
+                            dataHoraInicio: '2026-10-15T15:00:00-03:00',
+                        },
+                    },
+                ],
+                candidates: [{ content: { parts: [] } }],
+            })
+            .mockResolvedValueOnce({ text: 'Resumo do horário das 15:00.' });
+        await processarMensagemWhatsapp(phone, 'Sim', 'message-confirm-stale');
+
+        expect(mocks.createBooking).not.toHaveBeenCalled();
+        const confirmationTurn = mocks.generateContent.mock.calls[1][0] as {
+            config: {
+                systemInstruction: string;
+                tools: Array<{
+                    functionDeclarations: Array<{ name: string }>;
+                }>;
+            };
+        };
+        expect(confirmationTurn.config.systemInstruction).toContain(
+            'O cliente respondeu afirmativamente, mas o resumo do rascunho não foi a última mensagem enviada',
+        );
+        expect(
+            confirmationTurn.config.tools[0].functionDeclarations.map(
+                (declaration) => declaration.name,
+            ),
+        ).not.toContain('confirmarAgendamento');
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toMatchObject({
+            dataHoraInicio: new Date('2026-10-15T18:00:00.000Z'),
+            resumoEnviadoEm: currentTime,
+        });
     });
 
     it('prepares and sends a deterministic summary without Gemini, reusing the eligible client lookup', async () => {
@@ -1044,6 +1149,7 @@ describe('gemini confirmation fast path', () => {
             currentTime,
             horario,
         );
+        await seedSummary();
 
         const resultado = await __testables.confirmarAgendamentoTool(
             phone,
@@ -1079,6 +1185,7 @@ describe('gemini confirmation fast path', () => {
             currentTime,
             new Date(currentTime.getTime() + 14 * 60_000),
         );
+        await seedSummary();
 
         const resultado = await __testables.confirmarAgendamentoTool(
             phone,
@@ -1129,6 +1236,7 @@ describe('gemini confirmation fast path', () => {
                 currentTime,
                 new Date(currentTime.getTime() + antecedenciaMin * 60_000),
             );
+            await seedSummary();
 
             const resultado = await __testables.confirmarAgendamentoTool(
                 phone,
@@ -1157,6 +1265,7 @@ describe('gemini confirmation fast path', () => {
                 currentTime,
                 new Date(currentTime.getTime() + 14 * 60_000),
             );
+            await seedSummary();
 
             const resultado = await __testables.confirmarAgendamentoTool(
                 phone,
@@ -1187,6 +1296,7 @@ describe('gemini confirmation fast path', () => {
             currentTime,
             new Date(currentTime.getTime() + 14 * 60_000),
         );
+        await seedSummary();
 
         await __testables.confirmarAgendamentoTool(
             phone,
@@ -1211,6 +1321,7 @@ describe('gemini confirmation fast path', () => {
             currentTime,
             new Date(currentTime.getTime() + 14 * 60_000),
         );
+        await seedSummary();
 
         await __testables.confirmarAgendamentoTool(phone, 'message-allowed');
 
@@ -1234,6 +1345,7 @@ describe('gemini confirmation fast path', () => {
             currentTime,
             new Date(currentTime.getTime() + 14 * 60_000),
         );
+        await seedSummary();
 
         try {
             const resultado = await __testables.confirmarAgendamentoTool(
@@ -1425,6 +1537,7 @@ describe('gemini confirmation fast path', () => {
 
     it('registra via gemini no log de confirmação pela ferramenta', async () => {
         await seedDraft();
+        await seedSummary();
         const infoSpy = vi.spyOn(console, 'info');
 
         await __testables.confirmarAgendamentoTool(
@@ -1517,7 +1630,7 @@ describe('gemini confirmation fast path', () => {
         await processarMensagemWhatsapp(phone, 'sim', 'message-retry-1');
         expect(mocks.sendWhatsAppText).toHaveBeenLastCalledWith(
             phone,
-            'Não consegui concluir o agendamento agora. Envie "sim" de novo para eu tentar mais uma vez.',
+            `Não consegui concluir o agendamento agora. Envie "sim" de novo para eu tentar mais uma vez.\n\n${summary}`,
         );
         expect(
             await pendingRepository.obterValido(phone, currentTime),

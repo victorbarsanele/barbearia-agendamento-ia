@@ -54,6 +54,7 @@ vi.mock('./lembrete-agendamento.service', () => ({
     consumirContextoRemarcacao: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
+    registrarLimpadorResumoEnviado: vi.fn(),
     sendWhatsAppText: mocks.sendWhatsAppText,
 }));
 vi.mock('../whatsapp/audio-error', () => ({
@@ -122,6 +123,7 @@ class MemoryPendingRepository implements PendingAgendamentoRepository {
         if (
             !value ||
             value.expiraEm <= agora ||
+            value.resumoEnviadoEm == null ||
             value.mensagemCriacaoId === messageIdAtual
         ) {
             return null;
@@ -183,6 +185,22 @@ class MemoryPendingRepository implements PendingAgendamentoRepository {
         return true;
     }
 
+    async invalidarResumoEnviado(
+        telefoneSessao: string,
+        agora: Date,
+    ): Promise<boolean> {
+        const draft = this.drafts.get(telefoneSessao);
+        if (
+            !draft ||
+            draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null
+        ) {
+            return false;
+        }
+        draft.resumoEnviadoEm = null;
+        return true;
+    }
+
     async listarExpirados(agora: Date): Promise<PendingAgendamento[]> {
         return [...this.drafts.values()]
             .filter((draft) => draft.expiraEm < agora)
@@ -239,6 +257,10 @@ function seedDraft(
         servicoId: options.servicoId ?? service.id,
         telefoneCliente: options.telefoneCliente ?? phone,
     });
+}
+
+async function seedSentSummary(messageId = createdMessageId): Promise<void> {
+    await pendingRepository.marcarResumoEnviado(phone, messageId, currentTime);
 }
 
 function latestGeminiRequest(): {
@@ -318,12 +340,17 @@ describe('gemini pending context', () => {
     it('inclui contexto e confirmation tool para rascunho anterior ambíguo', async () => {
         const log = vi.spyOn(console, 'info').mockImplementation(() => {});
         await seedDraft();
+        await seedSentSummary();
 
         const request = await sendAmbiguousTurn();
         const prompt = request.config.systemInstruction;
 
+        expect(prompt).toContain('Rascunho pendente:');
         expect(prompt).toContain(
-            'Rascunho pendente aguardando confirmação do cliente:',
+            'chame prepararAgendamento imediatamente com os dados combinados na conversa',
+        );
+        expect(prompt).toContain(
+            'O último resumo deste rascunho ainda pode ser confirmado',
         );
         expect(prompt).toContain(
             'a duração e o preço retornados por buscarServicos podem ser informados quando úteis',
@@ -362,20 +389,41 @@ describe('gemini pending context', () => {
         const request = await sendAmbiguousTurn();
 
         expect(request.config.systemInstruction).not.toContain(
-            'Rascunho pendente aguardando confirmação do cliente:',
+            'Rascunho pendente:',
         );
         expect(toolNames(request)).not.toContain('confirmarAgendamento');
     });
 
     it('omite bloco quando serviço do rascunho não existe, mas mantém tool pelo rascunho válido', async () => {
         await seedDraft({ servicoId: 'missing-service' });
+        await seedSentSummary();
 
         const request = await sendAmbiguousTurn();
 
         expect(request.config.systemInstruction).not.toContain(
-            'Rascunho pendente aguardando confirmação do cliente:',
+            'Rascunho pendente:',
         );
         expect(toolNames(request)).toContain('confirmarAgendamento');
+    });
+
+    it('mantém rascunho invalidado, mas não permite confirmar até novo resumo', async () => {
+        await seedDraft();
+        await seedSentSummary();
+        await pendingRepository.invalidarResumoEnviado(phone, currentTime);
+
+        const request = await sendAmbiguousTurn();
+
+        expect(request.config.systemInstruction).toContain(
+            'Este rascunho NÃO pode ser confirmado',
+        );
+        expect(request.config.systemInstruction).toContain(
+            'chame prepararAgendamento imediatamente com os dados combinados na conversa',
+        );
+        expect(toolNames(request)).not.toContain('confirmarAgendamento');
+        expect(toolNames(request)).toContain('prepararAgendamento');
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toMatchObject({ resumoEnviadoEm: null });
     });
 
     it('reconstrói resumo igual ao retorno de prepararAgendamento', async () => {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ sendWhatsAppText: vi.fn() }));
 
 vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
+    registrarLimpadorResumoEnviado: vi.fn(),
     sendWhatsAppText: mocks.sendWhatsAppText,
 }));
 
@@ -119,12 +120,15 @@ describe('pending booking reminder job', () => {
 
     it('envia lembrete a rascunho elegível e registra no histórico', async () => {
         await seedDraft();
+        await repository.marcarResumoEnviado(phone, 'message-created', now);
+        await repository.invalidarResumoEnviado(phone, now);
 
         await processarCicloLembretes();
 
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             phone,
             __testables.REMINDER_TEXT,
+            { preservePendingAgendamento: true },
         );
         expect(addToHistorySpy).toHaveBeenCalledWith(
             phone,
@@ -132,7 +136,7 @@ describe('pending booking reminder job', () => {
             __testables.REMINDER_TEXT,
         );
         await expect(repository.obterValido(phone, now)).resolves.toMatchObject(
-            { lembreteEnviadoEm: now },
+            { lembreteEnviadoEm: now, resumoEnviadoEm: now },
         );
     });
 
@@ -229,6 +233,7 @@ describe('pending booking reminder job', () => {
             2,
             '5511888888888',
             __testables.REMINDER_TEXT,
+            { preservePendingAgendamento: true },
         );
         expect(errorSpy).toHaveBeenCalledWith(
             '[PENDING BOOKING JOB] Falha ao processar rascunho.',
@@ -269,6 +274,7 @@ describe('pending booking reminder job', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             phone,
             __testables.REMINDER_TEXT,
+            { preservePendingAgendamento: true },
         );
 
         await vi.advanceTimersByTimeAsync(20 * 60_000 + 1);
@@ -299,6 +305,7 @@ describe('pending booking reminder job', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             otherPhone,
             __testables.REMINDER_TEXT,
+            { preservePendingAgendamento: true },
         );
     });
 

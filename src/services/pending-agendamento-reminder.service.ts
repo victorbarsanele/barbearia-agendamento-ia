@@ -160,7 +160,17 @@ async function enviarLembretes(
                 continue;
             }
 
-            await sendWhatsAppText(telefone, REMINDER_TEXT);
+            await sendWhatsAppText(telefone, REMINDER_TEXT, {
+                preservePendingAgendamento: true,
+            });
+            const resumoMarcado = await repository.marcarResumoEnviado(
+                telefone,
+                draft.mensagemCriacaoId,
+                agora,
+            );
+            if (!resumoMarcado) {
+                logDraftFailure('falha_ao_marcar_resumo_lembrete');
+            }
             addToHistory(telefone, 'model', REMINDER_TEXT);
         } catch {
             logDraftFailure('falha_ao_enviar_lembrete');

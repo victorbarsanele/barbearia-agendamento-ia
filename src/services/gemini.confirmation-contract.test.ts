@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     listServices: vi.fn(),
     generateContent: vi.fn(),
     sendWhatsAppText: vi.fn(),
+    consumirContextoRemarcacao: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('@google/genai', () => ({
@@ -57,7 +58,11 @@ vi.mock('./agendamento.service', () => ({
 vi.mock('./horario-funcionamento.service', () => ({
     carregarConfiguracao: vi.fn().mockResolvedValue(null),
 }));
+vi.mock('./lembrete-agendamento.service', () => ({
+    consumirContextoRemarcacao: mocks.consumirContextoRemarcacao,
+}));
 vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
+    registrarLimpadorResumoEnviado: vi.fn(),
     sendWhatsAppText: mocks.sendWhatsAppText,
 }));
 vi.mock('../whatsapp/audio-error', () => ({
@@ -135,6 +140,7 @@ class InMemoryPendingRepository implements PendingAgendamentoRepository {
         if (
             !draft ||
             draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null ||
             draft.mensagemCriacaoId === messageIdAtual
         ) {
             return null;
@@ -198,6 +204,22 @@ class InMemoryPendingRepository implements PendingAgendamentoRepository {
         return true;
     }
 
+    async invalidarResumoEnviado(
+        telefoneSessao: string,
+        agora: Date,
+    ): Promise<boolean> {
+        const draft = this.drafts.get(telefoneSessao);
+        if (
+            !draft ||
+            draft.expiraEm <= agora ||
+            draft.resumoEnviadoEm == null
+        ) {
+            return false;
+        }
+        draft.resumoEnviadoEm = null;
+        return true;
+    }
+
     async listarExpirados(agora: Date): Promise<PendingAgendamento[]> {
         return [...this.drafts.values()]
             .filter((draft) => draft.expiraEm < agora)
@@ -248,6 +270,14 @@ function seedDraft(id = 'message-created'): Promise<PendingAgendamento> {
         mensagemCriacaoId: id,
         expiraEm: new Date(Date.now() + 60_000),
     });
+}
+
+async function seedConfirmableDraft(
+    id = 'message-created',
+): Promise<PendingAgendamento> {
+    const draft = await seedDraft(id);
+    await pendingRepository.marcarResumoEnviado(phone, id, currentTime);
+    return draft;
 }
 
 function seedConfirmation(id = 'message-confirmed'): void {
@@ -435,7 +465,7 @@ describe('contrato de confirmarAgendamento', () => {
     });
 
     it('grava confirmação apenas após criação real', async () => {
-        await seedDraft();
+        await seedConfirmableDraft();
 
         await expect(
             __testables.confirmarAgendamentoTool(phone, messageId),
@@ -448,12 +478,28 @@ describe('contrato de confirmarAgendamento', () => {
         });
     });
 
+    it('recusa confirmação após invalidação sem apagar o rascunho', async () => {
+        await seedConfirmableDraft();
+        await pendingRepository.invalidarResumoEnviado(phone, currentTime);
+
+        await expect(
+            __testables.confirmarAgendamentoTool(phone, messageId),
+        ).resolves.toMatchObject({ sucesso: false, rascunhoRestaurado: false });
+        expect(mocks.createBooking).not.toHaveBeenCalled();
+        await expect(
+            pendingRepository.obterValido(phone, currentTime),
+        ).resolves.toMatchObject({
+            mensagemCriacaoId: 'message-created',
+            resumoEnviadoEm: null,
+        });
+    });
+
     it.each([
         ['conflito', new Error('EXCLUSION_CONFLICT')],
         ['regra', new AppError('regra', 400)],
         ['erro inesperado', new Error('unexpected')],
     ])('%s não grava confirmação', async (_kind, error) => {
-        await seedDraft();
+        await seedConfirmableDraft();
         mocks.createBooking.mockRejectedValueOnce(error);
 
         const result = await __testables.confirmarAgendamentoTool(
@@ -466,7 +512,7 @@ describe('contrato de confirmarAgendamento', () => {
     });
 
     it('retorna rascunhoRestaurado conforme restauração após exceção', async () => {
-        await seedDraft();
+        await seedConfirmableDraft();
         mocks.createBooking.mockRejectedValueOnce(new Error('unexpected'));
 
         const restored = await __testables.confirmarAgendamentoTool(
@@ -475,7 +521,7 @@ describe('contrato de confirmarAgendamento', () => {
         );
         expect(restored.rascunhoRestaurado).toBe(true);
 
-        await seedDraft();
+        await seedConfirmableDraft();
         mocks.createBooking.mockImplementationOnce(async () => {
             await pendingRepository.salvar({
                 telefoneSessao: phone,
@@ -579,6 +625,7 @@ describe('ciclo de vida do resumo enviado pelo backend', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(
             phone,
             resumo?.resumo,
+            { preservePendingAgendamento: true },
         );
     });
 

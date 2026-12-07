@@ -25,6 +25,11 @@ describe('InMemoryPendingAgendamentoRepository', () => {
             nomeCliente: 'Maria Silva',
             mensagemCriacaoId: 'message-2',
         });
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            'message-2',
+            new Date('2026-10-20T12:00:00-03:00'),
+        );
 
         await expect(
             repository.consumir(
@@ -59,6 +64,11 @@ describe('InMemoryPendingAgendamentoRepository', () => {
     it('permite somente um consumo', async () => {
         const repository = new InMemoryPendingAgendamentoRepository();
         await repository.salvar(baseDraft);
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            new Date('2026-10-20T12:00:00-03:00'),
+        );
 
         const first = await repository.consumir(
             baseDraft.telefoneSessao,
@@ -73,6 +83,30 @@ describe('InMemoryPendingAgendamentoRepository', () => {
 
         expect(first).not.toBeNull();
         expect(second).toBeNull();
+    });
+
+    it('invalida apenas o marcador do rascunho e impede seu consumo', async () => {
+        const repository = new InMemoryPendingAgendamentoRepository();
+        const now = new Date('2026-10-20T12:00:00-03:00');
+        await repository.salvar(baseDraft);
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            now,
+        );
+
+        await expect(
+            repository.invalidarResumoEnviado(baseDraft.telefoneSessao, now),
+        ).resolves.toBe(true);
+        await expect(
+            repository.obterValido(baseDraft.telefoneSessao, now),
+        ).resolves.toMatchObject({
+            expiraEm: baseDraft.expiraEm,
+            resumoEnviadoEm: null,
+        });
+        await expect(
+            repository.consumir(baseDraft.telefoneSessao, 'message-2', now),
+        ).resolves.toBeNull();
     });
 
     it('lista somente rascunhos elegíveis e permite um único claim', async () => {
@@ -204,6 +238,11 @@ describe('InMemoryPendingAgendamentoRepository', () => {
     it('obterValido lê sem consumir e ignora expirado', async () => {
         const repository = new InMemoryPendingAgendamentoRepository();
         await repository.salvar(baseDraft);
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            new Date('2026-10-20T12:00:00-03:00'),
+        );
 
         await expect(
             repository.obterValido(
@@ -235,6 +274,11 @@ describe('InMemoryPendingAgendamentoRepository', () => {
     it('não restaura rascunho antigo sobre rascunho novo', async () => {
         const repository = new InMemoryPendingAgendamentoRepository();
         await repository.salvar(baseDraft);
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            new Date('2026-10-20T12:00:00-03:00'),
+        );
         const antigo = await repository.consumir(
             baseDraft.telefoneSessao,
             'message-2',
@@ -245,6 +289,11 @@ describe('InMemoryPendingAgendamentoRepository', () => {
             nomeCliente: 'Novo cliente',
             mensagemCriacaoId: 'message-3',
         });
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            'message-3',
+            new Date('2026-10-20T12:00:00-03:00'),
+        );
 
         await expect(repository.restaurarSeAusente(antigo!)).resolves.toBe(
             false,
