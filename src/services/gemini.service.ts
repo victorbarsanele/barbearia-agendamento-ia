@@ -5020,6 +5020,7 @@ export async function processarMensagemWhatsapp(
                 try {
                     await getPendingAgendamentoRepository().reivindicarLembrete(
                         phone,
+                        rascunhoNoInicio.mensagemCriacaoId,
                         new Date(),
                     );
                 } catch {

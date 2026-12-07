@@ -76,7 +76,11 @@ export interface PendingAgendamentoRepository {
         criadoAte: Date,
     ): Promise<PendingAgendamento[]>;
     listarParaAgendamento(): Promise<PendingAgendamentoSchedule[]>;
-    reivindicarLembrete(telefoneSessao: string, agora: Date): Promise<boolean>;
+    reivindicarLembrete(
+        telefoneSessao: string,
+        mensagemCriacaoId: string,
+        agora: Date,
+    ): Promise<boolean>;
     marcarResumoEnviado(
         telefoneSessao: string,
         mensagemCriacaoId: string,
@@ -227,29 +231,31 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
 
     async reivindicarLembrete(
         telefoneSessao: string,
+        mensagemCriacaoId: string,
         agora: Date,
     ): Promise<boolean> {
         const prisma = await this.getPrisma();
-        const result = await prisma.rascunhoAgendamento.updateMany({
-            where: {
-                telefoneSessao,
-                lembreteEnviadoEm: null,
-                expiraEm: {
-                    gte: new Date(
-                        agora.getTime() + REMINDER_MIN_EXPIRY_MARGIN_MS,
-                    ),
-                },
-                dataHoraInicio: { gt: agora },
-            },
-            data: { lembreteEnviadoEm: agora },
-        });
-        if (result.count !== 1) return false;
+        const rows = await prisma.$queryRaw<
+            Array<{ resumoEnviadoEm: Date | null }>
+        >`
+            UPDATE "rascunhos_agendamento"
+            SET "lembreteEnviadoEm" = ${agora}
+            WHERE "telefoneSessao" = ${telefoneSessao}
+              AND "mensagemCriacaoId" = ${mensagemCriacaoId}
+              AND "lembreteEnviadoEm" IS NULL
+              AND "expiraEm" >= ${new Date(
+                  agora.getTime() + REMINDER_MIN_EXPIRY_MARGIN_MS,
+              )}
+              AND "dataHoraInicio" > ${agora}
+            RETURNING "resumoEnviadoEm"
+        `;
+        if (!rows[0]) return false;
         notificarAlteracaoRascunho({
             tipo: 'lembrete_reivindicado',
             telefoneSessao,
             agora,
         });
-        return true;
+        return rows[0].resumoEnviadoEm != null;
     }
 
     async marcarResumoEnviado(
@@ -425,11 +431,13 @@ export class InMemoryPendingAgendamentoRepository implements PendingAgendamentoR
 
     async reivindicarLembrete(
         telefoneSessao: string,
+        mensagemCriacaoId: string,
         agora: Date,
     ): Promise<boolean> {
         const draft = this.drafts.get(telefoneSessao);
         if (
             !draft ||
+            draft.mensagemCriacaoId !== mensagemCriacaoId ||
             draft.lembreteEnviadoEm != null ||
             draft.expiraEm.getTime() <
                 agora.getTime() + REMINDER_MIN_EXPIRY_MARGIN_MS ||
@@ -443,7 +451,7 @@ export class InMemoryPendingAgendamentoRepository implements PendingAgendamentoR
             telefoneSessao,
             agora,
         });
-        return true;
+        return draft.resumoEnviadoEm != null;
     }
 
     async marcarResumoEnviado(

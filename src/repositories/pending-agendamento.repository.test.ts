@@ -117,6 +117,11 @@ describe('InMemoryPendingAgendamentoRepository', () => {
             criadoEm: new Date(now.getTime() - 10 * 60_000),
             expiraEm: new Date(now.getTime() + 20 * 60_000),
         });
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            now,
+        );
 
         await expect(
             repository.listarElegiveisParaLembrete(
@@ -125,10 +130,18 @@ describe('InMemoryPendingAgendamentoRepository', () => {
             ),
         ).resolves.toHaveLength(1);
         await expect(
-            repository.reivindicarLembrete(baseDraft.telefoneSessao, now),
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
         ).resolves.toBe(true);
         await expect(
-            repository.reivindicarLembrete(baseDraft.telefoneSessao, now),
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
         ).resolves.toBe(false);
         await expect(
             repository.listarElegiveisParaLembrete(
@@ -161,10 +174,18 @@ describe('InMemoryPendingAgendamentoRepository', () => {
             ),
         ).resolves.toHaveLength(0);
         await expect(
-            repository.reivindicarLembrete(baseDraft.telefoneSessao, now),
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
         ).resolves.toBe(false);
         await expect(
-            repository.reivindicarLembrete('5519888888888', now),
+            repository.reivindicarLembrete(
+                '5519888888888',
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
         ).resolves.toBe(false);
     });
 
@@ -173,6 +194,7 @@ describe('InMemoryPendingAgendamentoRepository', () => {
         await repository.salvar(baseDraft);
         await repository.reivindicarLembrete(
             baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
             new Date('2026-10-20T12:05:00-03:00'),
         );
 
@@ -191,6 +213,63 @@ describe('InMemoryPendingAgendamentoRepository', () => {
             mensagemCriacaoId: 'message-2',
             lembreteEnviadoEm: null,
             resumoEnviadoEm: null,
+        });
+    });
+
+    it('conclui claim de draft invalidado sem reabrir a confirmação', async () => {
+        const repository = new InMemoryPendingAgendamentoRepository();
+        const now = new Date('2026-10-20T12:00:00-03:00');
+        await repository.salvar(baseDraft);
+        await repository.marcarResumoEnviado(
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            now,
+        );
+        await repository.invalidarResumoEnviado(baseDraft.telefoneSessao, now);
+
+        await expect(
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
+        ).resolves.toBe(false);
+        await expect(
+            repository.obterValido(baseDraft.telefoneSessao, now),
+        ).resolves.toMatchObject({
+            lembreteEnviadoEm: now,
+            resumoEnviadoEm: null,
+            expiraEm: baseDraft.expiraEm,
+        });
+        await expect(
+            repository.listarElegiveisParaLembrete(
+                now,
+                new Date(now.getTime()),
+            ),
+        ).resolves.toHaveLength(0);
+    });
+
+    it('não reivindica um rascunho substituto pelo identificador antigo', async () => {
+        const repository = new InMemoryPendingAgendamentoRepository();
+        const now = new Date('2026-10-20T12:00:00-03:00');
+        await repository.salvar(baseDraft);
+        await repository.salvar({
+            ...baseDraft,
+            mensagemCriacaoId: 'message-2',
+        });
+
+        await expect(
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
+        ).resolves.toBe(false);
+        await expect(
+            repository.obterValido(baseDraft.telefoneSessao, now),
+        ).resolves.toMatchObject({
+            mensagemCriacaoId: 'message-2',
+            lembreteEnviadoEm: null,
         });
     });
 
@@ -317,16 +396,17 @@ describe('InMemoryPendingAgendamentoRepository', () => {
         try {
             const draft = await repository.salvar(baseDraft);
             expect(
-                await repository.reivindicarLembrete(
-                    baseDraft.telefoneSessao,
-                    new Date('2026-10-20T12:05:00-03:00'),
-                ),
-            ).toBe(true);
-            expect(
                 await repository.marcarResumoEnviado(
                     baseDraft.telefoneSessao,
                     'message-1',
-                    new Date('2026-10-20T12:06:00-03:00'),
+                    new Date('2026-10-20T12:04:00-03:00'),
+                ),
+            ).toBe(true);
+            expect(
+                await repository.reivindicarLembrete(
+                    baseDraft.telefoneSessao,
+                    baseDraft.mensagemCriacaoId,
+                    new Date('2026-10-20T12:05:00-03:00'),
                 ),
             ).toBe(true);
             expect(
@@ -356,8 +436,8 @@ describe('InMemoryPendingAgendamentoRepository', () => {
                 changes.map((change) => (change as { tipo: string }).tipo),
             ).toEqual([
                 'salvo',
-                'lembrete_reivindicado',
                 'resumo_marcado',
+                'lembrete_reivindicado',
                 'removido',
                 'salvo',
                 'removido',
@@ -396,24 +476,58 @@ describe('PrismaPendingAgendamentoRepository', () => {
 
     it('filtra elegibilidade e claim por margem de expiração e início futuro', async () => {
         const findMany = vi.fn().mockResolvedValue([]);
-        const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+        const queryRaw = vi
+            .fn()
+            .mockResolvedValue([{ resumoEnviadoEm: new Date() }]);
         const prisma = {
-            rascunhoAgendamento: { findMany, updateMany },
+            rascunhoAgendamento: { findMany },
+            $queryRaw: queryRaw,
         } as unknown as PrismaClient;
         const repository = new PrismaPendingAgendamentoRepository(prisma);
         const now = new Date('2026-10-20T12:10:00.000Z');
         const margem = new Date(now.getTime() + 3 * 60_000);
 
         await repository.listarElegiveisParaLembrete(now, now);
-        await repository.reivindicarLembrete(baseDraft.telefoneSessao, now);
+        await expect(
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                now,
+            ),
+        ).resolves.toBe(true);
 
         expect(findMany.mock.calls[0][0].where).toMatchObject({
             expiraEm: { gte: margem },
             dataHoraInicio: { gt: now },
         });
-        expect(updateMany.mock.calls[0][0].where).toMatchObject({
-            expiraEm: { gte: margem },
-            dataHoraInicio: { gt: now },
-        });
+        const sql = queryRaw.mock.calls[0][0] as TemplateStringsArray;
+        expect(sql.join('')).toContain('"mensagemCriacaoId" =');
+        expect(sql.join('')).toContain('"lembreteEnviadoEm" IS NULL');
+        expect(sql.join('')).toContain('"resumoEnviadoEm"');
+        expect(queryRaw.mock.calls[0].slice(1)).toEqual([
+            now,
+            baseDraft.telefoneSessao,
+            baseDraft.mensagemCriacaoId,
+            margem,
+            now,
+        ]);
+    });
+
+    it('marca claim mesmo quando o marcador de resumo está nulo', async () => {
+        const queryRaw = vi.fn().mockResolvedValue([{ resumoEnviadoEm: null }]);
+        const prisma = { $queryRaw: queryRaw } as unknown as PrismaClient;
+        const repository = new PrismaPendingAgendamentoRepository(prisma);
+
+        await expect(
+            repository.reivindicarLembrete(
+                baseDraft.telefoneSessao,
+                baseDraft.mensagemCriacaoId,
+                new Date('2026-10-20T12:00:00-03:00'),
+            ),
+        ).resolves.toBe(false);
+        expect(queryRaw).toHaveBeenCalledOnce();
+        expect(
+            (queryRaw.mock.calls[0][0] as TemplateStringsArray).join(''),
+        ).toContain('SET "lembreteEnviadoEm"');
     });
 });

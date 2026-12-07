@@ -173,18 +173,20 @@ class InMemoryPendingRepository implements PendingAgendamentoRepository {
 
     async reivindicarLembrete(
         telefoneSessao: string,
+        mensagemCriacaoId: string,
         agora: Date,
     ): Promise<boolean> {
         const draft = this.drafts.get(telefoneSessao);
         if (
             !draft ||
+            draft.mensagemCriacaoId !== mensagemCriacaoId ||
             draft.lembreteEnviadoEm != null ||
             draft.expiraEm <= agora
         ) {
             return false;
         }
         draft.lembreteEnviadoEm = agora;
-        return true;
+        return draft.resumoEnviadoEm != null;
     }
 
     async marcarResumoEnviado(
