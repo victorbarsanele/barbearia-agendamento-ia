@@ -217,6 +217,11 @@ describe('regressão de timezone na confirmação', () => {
             ['João Silva'],
         );
         expect(preparado.sucesso).toBe(true);
+        await repository.marcarResumoEnviado(
+            '5511999999999',
+            'prepare-1',
+            new Date(),
+        );
 
         const criar = vi.spyOn(agendamentoService, 'criar').mockResolvedValue({
             id: 'agendamento-1',
@@ -413,6 +418,11 @@ describe('regressão de timezone na confirmação', () => {
                 dataHoraInicio: '2026-10-24T15:00:00-03:00',
             },
             ['João Silva'],
+        );
+        await repository.marcarResumoEnviado(
+            '5511999999999',
+            'prepare-rule',
+            new Date(),
         );
         vi.spyOn(agendamentoService, 'criar').mockRejectedValue(
             new AppError('Falha para cliente 5511999999999 em 20261024.', 422),

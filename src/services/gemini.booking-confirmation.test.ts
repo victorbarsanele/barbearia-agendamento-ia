@@ -72,6 +72,7 @@ const booking = {
     dataHoraInicio: new Date('2026-07-22T14:00:00Z'),
     status: 'AGENDADO',
 };
+let pendingRepository: InMemoryPendingAgendamentoRepository;
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -99,9 +100,8 @@ beforeEach(() => {
     mocks.obterEstado.mockResolvedValue({ estado: EstadoEscalonamento.BOT });
     mocks.escalar.mockResolvedValue({ novaEscalada: true });
     mocks.reivindicarAviso.mockResolvedValue({ reivindicado: false });
-    __testables.setPendingAgendamentoRepository(
-        new InMemoryPendingAgendamentoRepository(),
-    );
+    pendingRepository = new InMemoryPendingAgendamentoRepository();
+    __testables.setPendingAgendamentoRepository(pendingRepository);
 });
 
 afterEach(() => {
@@ -110,9 +110,20 @@ afterEach(() => {
 });
 
 async function prepare(messageId: string, values = draft) {
-    return __testables.prepararAgendamentoTool(phone, messageId, values, [
-        'João Silva',
-    ]);
+    const result = await __testables.prepararAgendamentoTool(
+        phone,
+        messageId,
+        values,
+        ['João Silva'],
+    );
+    if (result.sucesso) {
+        await pendingRepository.marcarResumoEnviado(
+            phone,
+            messageId,
+            new Date(),
+        );
+    }
+    return result;
 }
 
 describe('confirmação de agendamento', () => {
@@ -239,6 +250,8 @@ describe('confirmação de agendamento', () => {
 
     it('restaura erro inesperado sem sobrescrever rascunho novo', async () => {
         const repository = new InMemoryPendingAgendamentoRepository();
+        pendingRepository = repository;
+        __testables.setPendingAgendamentoRepository(repository);
         mocks.criar.mockImplementationOnce(async () => {
             await repository.salvar({
                 telefoneSessao: phone,
@@ -249,19 +262,10 @@ describe('confirmação de agendamento', () => {
                 mensagemCriacaoId: 'm-new',
                 expiraEm: new Date(Date.now() + 600000),
             });
+            await repository.marcarResumoEnviado(phone, 'm-new', new Date());
             throw new Error('unexpected');
         });
         await prepare('m1');
-        __testables.setPendingAgendamentoRepository(repository);
-        await repository.salvar({
-            telefoneSessao: phone,
-            nomeCliente: 'João Silva',
-            telefoneCliente: phone,
-            servicoId: 'servico-1',
-            dataHoraInicio: new Date('2026-07-22T14:00:00Z'),
-            mensagemCriacaoId: 'm1',
-            expiraEm: new Date(Date.now() + 600000),
-        });
         await expect(
             __testables.confirmarAgendamentoTool(phone, 'm2'),
         ).resolves.toMatchObject({ sucesso: false });

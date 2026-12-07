@@ -59,6 +59,9 @@ vi.mock('./agendamento.service', () => ({
     atualizar: vi.fn(),
     cancelar: vi.fn(),
 }));
+vi.mock('./lembrete-agendamento.service', () => ({
+    consumirContextoRemarcacao: vi.fn().mockResolvedValue(null),
+}));
 
 import * as agendamentoRepository from '../repositories/agendamento.repository';
 import * as bloqueioRepository from '../repositories/bloqueio.repository';
@@ -317,6 +320,11 @@ describe('gemini.service confirmação explícita de novo agendamento', () => {
             ['João Silva'],
             '2026-07-30',
         );
+        await pendingRepository.marcarResumoEnviado(
+            phone,
+            'message-draft-outside-horizon',
+            new Date(),
+        );
 
         const resultado = await __testables.confirmarAgendamentoTool(
             phone,
@@ -343,6 +351,11 @@ describe('gemini.service confirmação explícita de novo agendamento', () => {
             'message-1',
             messageBase,
             ['João Silva'],
+        );
+        await pendingRepository.marcarResumoEnviado(
+            phone,
+            'message-1',
+            new Date(),
         );
 
         const confirmed = await __testables.confirmarAgendamentoTool(
@@ -376,6 +389,11 @@ describe('gemini.service confirmação explícita de novo agendamento', () => {
             'message-shortcut-draft',
             messageBase,
             ['João Silva'],
+        );
+        await pendingRepository.marcarResumoEnviado(
+            phone,
+            'message-shortcut-draft',
+            new Date(),
         );
 
         const confirmado = await __testables.confirmarAgendamentoTool(

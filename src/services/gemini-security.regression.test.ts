@@ -68,6 +68,9 @@ vi.mock('./agendamento.service', () => ({
     atualizar: vi.fn(),
     cancelar: vi.fn(),
 }));
+vi.mock('./lembrete-agendamento.service', () => ({
+    consumirContextoRemarcacao: vi.fn().mockResolvedValue(null),
+}));
 
 import * as agendamentoRepository from '../repositories/agendamento.repository';
 import * as clienteRepository from '../repositories/cliente.repository';
@@ -101,6 +104,7 @@ const CLIENTE_ALVO = {
 };
 
 const REMOTE_JID_SESSAO_REAL = `${TELEFONE_SESSAO_REAL}@s.whatsapp.net`;
+let pendingRepository: InMemoryPendingAgendamentoRepository;
 
 const SERVICO_ALVO = {
     id: 'servico-corte-barba',
@@ -143,9 +147,8 @@ describe('Regressão de segurança: consultarAgendamento não deve confiar em te
             }),
         );
         vi.clearAllMocks();
-        __testables.setPendingAgendamentoRepository(
-            new InMemoryPendingAgendamentoRepository(),
-        );
+        pendingRepository = new InMemoryPendingAgendamentoRepository();
+        __testables.setPendingAgendamentoRepository(pendingRepository);
 
         // Repositório de clientes: só resolve pelo telefone real de sessão.
         (
@@ -243,9 +246,8 @@ describe('Regressão de segurança: confirmação usa somente rascunho do backen
         vi.useFakeTimers();
         vi.setSystemTime(AGORA);
         vi.clearAllMocks();
-        __testables.setPendingAgendamentoRepository(
-            new InMemoryPendingAgendamentoRepository(),
-        );
+        pendingRepository = new InMemoryPendingAgendamentoRepository();
+        __testables.setPendingAgendamentoRepository(pendingRepository);
         (
             clienteRepository.buscarPorTelefone as ReturnType<typeof vi.fn>
         ).mockResolvedValue(CLIENTE_SESSAO);
@@ -284,6 +286,11 @@ describe('Regressão de segurança: confirmação usa somente rascunho do backen
                 dataHoraInicio: '2026-07-28T11:00:00',
             },
             ['João Silva'],
+        );
+        await pendingRepository.marcarResumoEnviado(
+            TELEFONE_SESSAO_REAL,
+            'prepare-previous',
+            AGORA,
         );
         geminiMocks.generateContent.mockResolvedValue({
             functionCalls: [],
@@ -377,6 +384,11 @@ describe('Regressão de segurança: confirmação usa somente rascunho do backen
                 dataHoraInicio: '2026-07-28T11:00:00',
             },
             ['João Silva'],
+        );
+        await pendingRepository.marcarResumoEnviado(
+            TELEFONE_SESSAO_REAL,
+            'prepare-1',
+            AGORA,
         );
         const result = await __testables.executeToolCall(
             {

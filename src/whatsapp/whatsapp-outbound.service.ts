@@ -2,6 +2,8 @@ import { normalizarTelefone } from '../utils/telefone';
 import { removerIdsInternos } from '../utils/internal-id-filter';
 import { getWhatsAppProvider, interactiveAtivoPara } from './config';
 import { getWhatsAppAllowlist } from './allowlist';
+import { getPendingAgendamentoRepository } from '../repositories/pending-agendamento.repository';
+import { limpar as limparResumoEnviado } from '../services/resumo-enviado.store';
 import type {
     InteractiveButtons,
     InteractiveList,
@@ -15,6 +17,35 @@ import {
 
 const EMPTY_SANITIZED_MESSAGE =
     'Desculpe, não consegui responder agora. Pode repetir, por favor?';
+
+export interface WhatsAppOutboundOptions {
+    preservePendingAgendamento?: boolean;
+}
+
+let limparStoreResumoEnviado: (telefone: string) => void = limparResumoEnviado;
+
+export function registrarLimpadorResumoEnviado(
+    limparStore: (telefone: string) => void,
+): void {
+    limparStoreResumoEnviado = limparStore;
+}
+
+async function invalidarResumoPendente(telefone: string): Promise<void> {
+    const phone = normalizarTelefone(telefone);
+    if (!phone) return;
+
+    limparStoreResumoEnviado(phone);
+    try {
+        await getPendingAgendamentoRepository().invalidarResumoEnviado(
+            phone,
+            new Date(),
+        );
+    } catch {
+        console.error('[WHATSAPP] Falha ao invalidar resumo pendente.', {
+            evento: 'falha_ao_invalidar_resumo_pendente',
+        });
+    }
+}
 
 export type WhatsAppInteractiveErrorCode =
     | 'disabled'
@@ -128,6 +159,7 @@ function getInteractiveItemCount(
 export async function sendWhatsAppText(
     recipient: string,
     text: string,
+    options: WhatsAppOutboundOptions = {},
 ): Promise<void> {
     const sanitized = removerIdsInternos(text);
     if (sanitized.count > 0) {
@@ -141,6 +173,9 @@ export async function sendWhatsAppText(
 
     if (getWhatsAppProvider() === 'evolution') {
         await sendEvolutionText(recipient, outgoingText);
+        if (!options.preservePendingAgendamento) {
+            await invalidarResumoPendente(recipient);
+        }
         return;
     }
 
@@ -156,11 +191,15 @@ export async function sendWhatsAppText(
     }
 
     await sendYCloudText(phone, outgoingText);
+    if (!options.preservePendingAgendamento) {
+        await invalidarResumoPendente(phone);
+    }
 }
 
 export async function sendWhatsAppInteractive(
     recipient: string,
     message: WhatsAppInteractiveMessage,
+    options: WhatsAppOutboundOptions = {},
 ): Promise<void> {
     const decision = interactiveAtivoPara(recipient);
     if (!decision.ativo) {
@@ -195,4 +234,7 @@ export async function sendWhatsAppInteractive(
     }
 
     await sendYCloudInteractive(phone, safeMessage);
+    if (!options.preservePendingAgendamento) {
+        await invalidarResumoPendente(phone);
+    }
 }

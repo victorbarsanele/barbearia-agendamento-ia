@@ -60,7 +60,10 @@ import {
     normalizarTelefone,
     validarTelefoneCelularBrasileiro,
 } from '../utils/telefone';
-import { sendWhatsAppText } from '../whatsapp/whatsapp-outbound.service';
+import {
+    registrarLimpadorResumoEnviado,
+    sendWhatsAppText,
+} from '../whatsapp/whatsapp-outbound.service';
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
 import { consumirContextoRemarcacao } from './lembrete-agendamento.service';
@@ -342,6 +345,7 @@ let resumoEnviadoStore: ResumoEnviadoStorePort = {
     obterValido: obterResumoEnviadoValido,
     limpar: limparResumoEnviado,
 };
+registrarLimpadorResumoEnviado((phone) => resumoEnviadoStore.limpar(phone));
 let recentConfirmationStore: RecentConfirmationStorePort = {
     registrar: registrarRecentConfirmation,
     obterValido: obterRecentConfirmationValido,
@@ -3242,7 +3246,7 @@ async function construirContextoRascunho(
 
     return {
         resumo,
-        contexto: `Rascunho pendente aguardando confirmação do cliente: ${resumo} Dados do rascunho: servicoId=${servico.id}; nome=${rascunho.nomeCliente}; o telefone do rascunho ${telefoneDescricao}. Regras: se a mensagem do cliente confirmar claramente (ex.: sim, pode, isso), chame confirmarAgendamento (sem argumentos) e NÃO chame prepararAgendamento; se o cliente alterar algum dado, chame prepararAgendamento com os dados novos reaproveitando servicoId, nome e telefone do rascunho (não informe telefone quando o rascunho usa o número deste WhatsApp); se perguntar outra coisa, responda diretamente sem reformular o resumo nem alterar os dados do rascunho.`,
+        contexto: `Rascunho pendente: ${resumo} Dados do rascunho: servicoId=${servico.id}; nome=${rascunho.nomeCliente}; o telefone do rascunho ${telefoneDescricao}. Se o cliente aceitar/concordar com um horário ou serviço diferente do rascunho, chame prepararAgendamento imediatamente com os dados combinados na conversa; não pergunte se deseja agendar. ${rascunho.resumoEnviadoEm != null ? 'O último resumo deste rascunho ainda pode ser confirmado: se a mensagem confirmar claramente (ex.: sim, pode, isso), chame confirmarAgendamento (sem argumentos) e NÃO chame prepararAgendamento.' : 'Este rascunho NÃO pode ser confirmado porque o resumo não é a última mensagem enviada. Não chame confirmarAgendamento. Se o cliente respondeu afirmativamente, mas concordou com horário ou serviço diferente do rascunho, chame prepararAgendamento com os dados combinados para reenviar o resumo; caso contrário, reenvie o resumo deste rascunho.'} Se o cliente alterar qualquer outro dado, chame prepararAgendamento com os dados novos reaproveitando servicoId, nome e telefone do rascunho (não informe telefone quando usa o número deste WhatsApp); se perguntar outra coisa, responda diretamente sem reformular o resumo nem alterar o rascunho.`,
     };
 }
 
@@ -3851,13 +3855,20 @@ async function responderAtalho(
     texto: string,
     resposta: string,
     mensagemCriacaoId?: string,
+    resumoEnviado?: string,
 ): Promise<void> {
     addToHistory(remoteJid, 'user', texto);
     addToHistory(remoteJid, 'model', resposta);
     confusionStreak.delete(phone);
     noProgressStreak.delete(phone);
-    await sendWhatsAppText(remoteJid, resposta);
+    await sendWhatsAppText(remoteJid, resposta, {
+        preservePendingAgendamento: Boolean(mensagemCriacaoId),
+    });
     if (mensagemCriacaoId) {
+        resumoEnviadoStore.registrar(phone, {
+            mensagemCriacaoId,
+            resumo: resumoEnviado ?? resposta,
+        });
         await marcarResumoEnviadoPersistente(phone, mensagemCriacaoId);
     }
 }
@@ -3967,7 +3978,9 @@ export async function tentarResumoDeterministicoInterativo(args: {
             return false;
         }
 
-        await sendWhatsAppText(args.phone, resultado.resumo);
+        await sendWhatsAppText(args.phone, resultado.resumo, {
+            preservePendingAgendamento: true,
+        });
         addToHistory(args.phone, 'user', args.textoHandoff);
         addToHistory(args.phone, 'model', resultado.resumo);
         resumoEnviadoStore.registrar(args.phone, {
@@ -4091,6 +4104,31 @@ async function tentarAtalhoConfirmacao(
     } else {
         resposta =
             'Não consegui concluir o agendamento agora. Pode me informar de novo o serviço, o dia e o horário?';
+    }
+
+    if (resultado.rascunhoRestaurado) {
+        const rascunhoRestaurado =
+            await getPendingAgendamentoRepository().obterValido(
+                phone,
+                new Date(),
+            );
+        if (rascunhoRestaurado) {
+            const contexto = await construirContextoRascunho(
+                phone,
+                rascunhoRestaurado,
+            );
+            if (contexto) {
+                await responderAtalho(
+                    remoteJid,
+                    phone,
+                    texto,
+                    `${resposta}\n\n${contexto.resumo}`,
+                    rascunhoRestaurado.mensagemCriacaoId,
+                    contexto.resumo,
+                );
+                return true;
+            }
+        }
     }
 
     await responderAtalho(remoteJid, phone, texto, resposta);
@@ -4994,7 +5032,8 @@ export async function processarMensagemWhatsapp(
 
             const confirmarDisponivel = Boolean(
                 rascunhoNoInicio &&
-                rascunhoNoInicio.mensagemCriacaoId !== messageId,
+                rascunhoNoInicio.mensagemCriacaoId !== messageId &&
+                rascunhoNoInicio.resumoEnviadoEm != null,
             );
             finishConfirmationTiming('pre_atalho_total', preAtalhoStartedAt);
             const atalhoUsado = await tentarAtalhoConfirmacao(
@@ -5011,7 +5050,10 @@ export async function processarMensagemWhatsapp(
 
             let contextoRascunho: string | undefined;
             let resumoRascunho: string | undefined;
-            if (confirmarDisponivel && rascunhoNoInicio) {
+            if (
+                rascunhoNoInicio &&
+                rascunhoNoInicio.mensagemCriacaoId !== messageId
+            ) {
                 try {
                     const contexto = await construirContextoRascunho(
                         phone,
@@ -5026,6 +5068,14 @@ export async function processarMensagemWhatsapp(
                     );
                 }
             }
+
+            const contextoSimSemResumoRecente =
+                rascunhoNoInicio &&
+                rascunhoNoInicio.mensagemCriacaoId !== messageId &&
+                rascunhoNoInicio.resumoEnviadoEm == null &&
+                ehConfirmacaoInequivoca(texto)
+                    ? 'O cliente respondeu afirmativamente, mas o resumo do rascunho não foi a última mensagem enviada. NÃO chame confirmarAgendamento. Se o cliente concordou com horário ou serviço diferente do rascunho, chame prepararAgendamento com os dados combinados na conversa para reenviar o resumo; caso contrário, reenvie o resumo do rascunho.'
+                    : undefined;
 
             if (
                 rascunhoNoInicio &&
@@ -5054,7 +5104,12 @@ export async function processarMensagemWhatsapp(
                 remoteJid,
                 texto,
                 messageId,
-                [contextoRascunho, contextoRemarcacao, contextoHandoff]
+                [
+                    contextoRascunho,
+                    contextoSimSemResumoRecente,
+                    contextoRemarcacao,
+                    contextoHandoff,
+                ]
                     .filter((contexto): contexto is string => Boolean(contexto))
                     .join('\n') || undefined,
                 confirmarDisponivel,
@@ -5173,7 +5228,9 @@ async function responderMensagemGemini(
         addToHistory(remoteJid, 'model', reply);
     }
 
-    await sendWhatsAppText(remoteJid, reply);
+    await sendWhatsAppText(remoteJid, reply, {
+        preservePendingAgendamento: Boolean(resumoEnviado),
+    });
     if (resumoEnviado) {
         await marcarResumoEnviadoPersistente(
             phone,
@@ -5223,6 +5280,9 @@ export const __testables = {
     atualizarMarcadorResumoEnviado,
     setResumoEnviadoStore: (store: ResumoEnviadoStorePort): void => {
         resumoEnviadoStore = store;
+        registrarLimpadorResumoEnviado((phone) =>
+            resumoEnviadoStore.limpar(phone),
+        );
     },
     setRecentConfirmationStore: (store: RecentConfirmationStorePort): void => {
         recentConfirmationStore = store;

@@ -445,6 +445,11 @@ describe('calendário e validação de weekday do Gemini', () => {
             ['João Silva'],
         );
         expect(prepared.resumo).toContain('sábado, 17/10/2026, às 15:00');
+        await pendingRepository.marcarResumoEnviado(
+            phone,
+            'prepare',
+            new Date(),
+        );
         const confirmed = await __testables.confirmarAgendamentoTool(
             phone,
             'confirm',
