@@ -19,6 +19,9 @@ export const INTERACTIVE_PERIOD_LIST_PROMPT = 'Escolha um período para';
 export const INTERACTIVE_MORE_SLOTS_TITLE = 'Mais horários';
 export const INTERACTIVE_OTHER_DAY_TITLE = 'Outro dia';
 export const INTERACTIVE_OTHER_DAY_DESCRIPTION = 'Escolha outro dia';
+export const INTERACTIVE_LIST_MAX_ROWS = 10;
+export const INTERACTIVE_DIRECT_LIST_MAX_SLOTS = INTERACTIVE_LIST_MAX_ROWS - 1;
+export const INTERACTIVE_SLOT_PAGE_SIZE = INTERACTIVE_LIST_MAX_ROWS - 2;
 export const INTERACTIVE_PERIOD_TITLES = {
     m: 'Manhã',
     t: 'Tarde',

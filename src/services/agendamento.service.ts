@@ -1694,6 +1694,7 @@ async function criarLoteComPacoteDoCatalogo(data: LoteAgendamentoData) {
         if (error instanceof AppError) {
             throw error;
         }
+        console.error('Falha ao criar lote com pacote do catálogo:', error);
         throw new AppError('Erro ao criar lote de agendamentos.', 500);
     }
 }
