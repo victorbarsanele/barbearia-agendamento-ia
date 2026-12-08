@@ -58,6 +58,7 @@ import { sendWhatsAppInteractive } from '../whatsapp/whatsapp-outbound.service';
 import {
     decodeInteractiveAction,
     encodeInteractiveAction,
+    type DecodedInteractiveAction,
 } from '../whatsapp/interactive-ids';
 import {
     INTERACTIVE_DAY_LIST_BUTTON,
@@ -80,6 +81,8 @@ import {
     INTERACTIVE_STALE_SLOT_TEXT,
 } from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
+import { normalizarSemAcentos } from '../utils/nome-cliente';
+import { getInteractiveFlowStateStore } from './interactive-flow-state.store';
 import type { GeminiUsageContext } from './gemini-usage';
 
 const MAX_MESSAGE_LENGTH = 500;
@@ -300,6 +303,7 @@ async function enviarListaServicos(
     phone: string,
     aviso?: string,
 ): Promise<void> {
+    getInteractiveFlowStateStore().clear(phone);
     const servicos = await servicoRepository.listarTodos();
     if (servicos.length === 0) {
         await sendWhatsAppText(phone, aviso ?? NO_SERVICES_TEXT);
@@ -364,6 +368,15 @@ async function processarRespostaInterativa(
         return;
     }
 
+    await processarAcaoInterativa(phone, message, action, usageContext);
+}
+
+async function processarAcaoInterativa(
+    phone: string,
+    message: IncomingWhatsAppMessage,
+    action: DecodedInteractiveAction,
+    usageContext: GeminiUsageContext,
+): Promise<void> {
     if (action.type === 'service' || action.type === 'other-date') {
         try {
             const disponibilidade = await calcularDiasDisponiveisInterativos(
@@ -481,6 +494,7 @@ async function processarRespostaInterativa(
             return;
         }
 
+        getInteractiveFlowStateStore().clear(phone);
         const textoHandoff = `Quero agendar: ${disponibilidade.servico.nome} no dia ${formatarDataParaHandoff(data)} às ${horario}`;
         if (isInteractiveDeterministicSummaryEnabled()) {
             const resumoEnviado = await tentarResumoDeterministicoInterativo({
@@ -531,6 +545,7 @@ async function processarRespostaInterativa(
             await escalarParaHumano(phone, 'palavra_chave');
             return;
         case 'outro':
+            getInteractiveFlowStateStore().clear(phone);
             await sendWhatsAppText(phone, INTERACTIVE_OTHER_SERVICE_TEXT);
             return;
     }
@@ -546,10 +561,12 @@ async function enviarListaDias(
     const disponibilidade =
         dados ?? (await calcularDiasDisponiveisInterativos(servico.id));
     if (disponibilidade.mensagemBloqueioTotal) {
+        getInteractiveFlowStateStore().clear(phone);
         await sendWhatsAppText(phone, disponibilidade.mensagemBloqueioTotal);
         return;
     }
     if (disponibilidade.dias.length === 0) {
+        getInteractiveFlowStateStore().clear(phone);
         await sendWhatsAppText(phone, INTERACTIVE_NO_AVAILABLE_DAYS_TEXT);
         return;
     }
@@ -581,6 +598,10 @@ async function enviarListaDias(
         buttonLabel: INTERACTIVE_DAY_LIST_BUTTON,
         sectionTitle: INTERACTIVE_DAY_LIST_SECTION,
         rows,
+    });
+    getInteractiveFlowStateStore().set(phone, {
+        serviceId: servico.id,
+        etapa: 'dia',
     });
 }
 
@@ -701,6 +722,12 @@ async function enviarListaHorarios(
         sectionTitle: INTERACTIVE_SLOT_LIST_SECTION,
         rows,
     });
+    getInteractiveFlowStateStore().set(phone, {
+        serviceId: servico.id,
+        data: disponibilidade.data,
+        periodo,
+        etapa: 'horario',
+    });
 }
 
 async function mostrarHorariosDia(
@@ -790,6 +817,11 @@ async function mostrarHorariosDia(
             }),
             title: INTERACTIVE_PERIOD_TITLES[periodo],
         })),
+    });
+    getInteractiveFlowStateStore().set(phone, {
+        serviceId: disponibilidade.servico.id,
+        data: disponibilidade.data,
+        etapa: 'periodo',
     });
 }
 
@@ -1300,6 +1332,77 @@ async function processarTextoDeCliente(
     await processarMensagemWhatsapp(phone, text, messageId, usageContext);
 }
 
+function normalizarTextoAtalho(text: string): string {
+    return normalizarSemAcentos(text)
+        .toLocaleLowerCase('pt-BR')
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .replace(/\s+/gu, ' ')
+        .trim();
+}
+
+// Deliberado: o rate limit já contou este texto como texto livre (janela e teto diário); o atalho não altera isso.
+async function tentarAtalhoTextoFluxoInterativo(
+    phone: string,
+    message: IncomingWhatsAppMessage,
+    text: string,
+    usageContext: GeminiUsageContext,
+): Promise<boolean> {
+    const estado = getInteractiveFlowStateStore().get(phone);
+    if (!estado || !interactiveAtivoPara(phone).ativo) {
+        return false;
+    }
+
+    const normalizado = normalizarTextoAtalho(text);
+    if (normalizado === 'outro dia') {
+        await processarAcaoInterativa(
+            phone,
+            message,
+            { type: 'other-date', serviceId: estado.serviceId },
+            usageContext,
+        );
+        return true;
+    }
+
+    let periodo: InteractivePeriod;
+    switch (normalizado) {
+        case 'manha':
+            periodo = 'm';
+            break;
+        case 'tarde':
+            periodo = 't';
+            break;
+        case 'noite':
+            periodo = 'n';
+            break;
+        default:
+            return false;
+    }
+    if (estado.etapa !== 'periodo' || !estado.data) {
+        return false;
+    }
+
+    let disponibilidade: HorariosDiaInterativo;
+    try {
+        disponibilidade = await calcularHorariosDiaInterativo(
+            estado.serviceId,
+            estado.data,
+        );
+    } catch {
+        return false;
+    }
+    if (
+        disponibilidade.status === 'snapshot_indisponivel' ||
+        !disponibilidade.servico ||
+        filtrarHorariosPorPeriodo(disponibilidade.horarios, periodo).length ===
+            0
+    ) {
+        return false;
+    }
+
+    await mostrarHorariosDia(phone, disponibilidade, periodo);
+    return true;
+}
+
 async function processarMensagemRecebidaInterno(
     message: IncomingWhatsAppMessage,
     suppliedInteractiveDecision?: WhatsAppInteractiveDecision,
@@ -1522,6 +1625,16 @@ async function processarMensagemRecebidaInterno(
             if (!text) {
                 return;
             }
+            if (
+                await tentarAtalhoTextoFluxoInterativo(
+                    phone,
+                    message,
+                    text,
+                    usageContext,
+                )
+            ) {
+                return;
+            }
             await processarTextoDeCliente(
                 phone,
                 text,
@@ -1553,6 +1666,17 @@ async function processarMensagemRecebidaInterno(
                 motivo: 'sem_letras_ou_numeros',
                 telefone: mascararTelefone(phone),
             });
+            return;
+        }
+
+        if (
+            await tentarAtalhoTextoFluxoInterativo(
+                phone,
+                message,
+                text,
+                usageContext,
+            )
+        ) {
             return;
         }
 
