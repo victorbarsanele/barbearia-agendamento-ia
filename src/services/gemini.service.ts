@@ -67,6 +67,10 @@ import {
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
 import { consumirContextoRemarcacao } from './lembrete-agendamento.service';
+import {
+    getInteractiveFlowStateStore,
+    type EstadoFluxoInterativo,
+} from './interactive-flow-state.store';
 import { enviarNotificacaoWhatsApp } from './whatsapp-notification.service';
 import {
     getEscalationStateRepository,
@@ -362,6 +366,7 @@ const BASE_SYSTEM_PROMPT = [
     'Nunca afirme, sugira ou insinue disponibilidade para data ou horário sem retorno de buscarHorariosDisponiveis no mesmo turno, inclusive "temos disponibilidade a partir de [data]".',
     'No agendamento, colete nesta ordem: serviço, disponibilidade com servicoId, horário e nome completo.',
     'Se cliente informar horário antes do serviço, pergunte qual serviço deseja; depois chame buscarHorariosDisponiveis com o servicoId e só então valide ou ofereça o horário.',
+    'Se o contexto abaixo trouxer "Contexto do fluxo interativo em andamento", o serviço já foi escolhido pelo cliente em listas ou botões: não pergunte o serviço de novo e use o servicoId informado. Esse contexto é apenas informativo e o pedido novo do cliente prevalece (outro serviço, cancelar, remarcar, falar com o barbeiro); "outro dia", "mais horários" e horários citados (ex.: "às 10") se referem ao serviço e à data do contexto.',
     'Nunca liste horários sem chamar buscarHorariosDisponiveis com servicoId no mesmo turno. A lista vale somente para serviço e datas presentes no retorno daquela consulta.',
     'Se buscarHorariosDisponiveis retornar proximasDatas, informe que a data pedida não tem horários e ofereça, na mesma mensagem, a primeira data retornada com seus horários. Pode mencionar as demais datas retornadas de forma resumida, apenas com data e dia da semana. Pergunte se algum horário serve ou se prefere outra data; não pergunte "qual outra data você prefere?" como resposta padrão.',
     'Use somente datas, dias da semana e horários presentes no retorno da tool; nas alternativas, formate datas como DD/MM/AAAA e use o campo diaSemana. Nunca invente horários nem afirme disponibilidade que o retorno não trouxe.',
@@ -1797,6 +1802,7 @@ export async function escalarParaHumano(
         new Date(agora.getTime() + cooldown),
     );
     await apagarRascunhoAgendamento(phone);
+    getInteractiveFlowStateStore().clear(phone);
 
     const claim = await getEscalationStateRepository().reivindicarAviso(
         phone,
@@ -3250,6 +3256,47 @@ async function construirContextoRascunho(
     };
 }
 
+const DESCRICAO_ETAPA_FLUXO_INTERATIVO: Record<
+    EstadoFluxoInterativo['etapa'],
+    string
+> = {
+    dia: 'lista de dias enviada, aguardando o cliente escolher o dia',
+    periodo:
+        'botões de período (manhã, tarde, noite) enviados para a data, aguardando o cliente escolher o período',
+    horario:
+        'lista de horários enviada para a data, aguardando o cliente escolher o horário',
+};
+const DESCRICAO_PERIODO_FLUXO_INTERATIVO = {
+    m: 'manhã',
+    t: 'tarde',
+    n: 'noite',
+    a: 'dia todo',
+} as const;
+
+async function construirContextoFluxoInterativo(
+    estado: EstadoFluxoInterativo,
+): Promise<string | undefined> {
+    const { servico } = await resolverServico(estado.serviceId);
+    if (!servico) return undefined;
+
+    const partes = [
+        `serviço="${servico.nome}" (servicoId="${servico.id}")`,
+        `etapa: ${DESCRICAO_ETAPA_FLUXO_INTERATIVO[estado.etapa]}`,
+    ];
+    if (estado.data) {
+        partes.push(
+            `data: ${nomeDiaDaSemana(diaDaSemanaEmBrasilia(estado.data))} ${formatarChaveData(estado.data)} (${estado.data})`,
+        );
+    }
+    if (estado.periodo) {
+        partes.push(
+            `período: ${DESCRICAO_PERIODO_FLUXO_INTERATIVO[estado.periodo]}`,
+        );
+    }
+
+    return `Contexto do fluxo interativo em andamento (listas e botões enviados pelo backend): ${partes.join('; ')}. Use este servicoId diretamente e não pergunte o serviço de novo; chame buscarServicos apenas se o cliente mudar de serviço. Este estado é só contexto: se o cliente pedir outra coisa (outro serviço, cancelar, remarcar, falar com o barbeiro), o pedido novo prevalece. "Outro dia", "mais horários" e horários citados (ex.: "às 10") se referem a este serviço e a esta data; para listar ou validar horários, chame buscarHorariosDisponiveis com este servicoId.`;
+}
+
 function mensagemSemMessageId(): {
     sucesso: false;
     mensagem: string;
@@ -3469,6 +3516,7 @@ async function prepararAgendamentoInterno(
         mensagemCriacaoId: messageId,
         expiraEm,
     });
+    getInteractiveFlowStateStore().clear(phone);
 
     recentConfirmationStore.limpar(phone);
     logPrepararAgendamento('rascunho_salvo', undefined, undefined, {
@@ -5100,6 +5148,22 @@ export async function processarMensagemWhatsapp(
                 return;
             }
 
+            let contextoFluxoInterativo: string | undefined;
+            if (rascunhoNoInicio === null) {
+                try {
+                    const estadoFluxo =
+                        getInteractiveFlowStateStore().get(phone);
+                    contextoFluxoInterativo = estadoFluxo
+                        ? await construirContextoFluxoInterativo(estadoFluxo)
+                        : undefined;
+                } catch (error) {
+                    console.warn(
+                        '[GEMINI SERVICE] Falha ao montar contexto do fluxo interativo',
+                        { erro: describeSafeError(error) },
+                    );
+                }
+            }
+
             const resultado = await runGeminiFunctionCalling(
                 phone,
                 remoteJid,
@@ -5109,6 +5173,7 @@ export async function processarMensagemWhatsapp(
                     contextoRascunho,
                     contextoSimSemResumoRecente,
                     contextoRemarcacao,
+                    contextoFluxoInterativo,
                     contextoHandoff,
                 ]
                     .filter((contexto): contexto is string => Boolean(contexto))

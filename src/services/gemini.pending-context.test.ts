@@ -74,6 +74,11 @@ import type {
 import { __testables, processarMensagemWhatsapp } from './gemini.service';
 import { RecentConfirmationStore } from './recent-confirmation.store';
 import { ResumoEnviadoStore } from './resumo-enviado.store';
+import {
+    InMemoryInteractiveFlowStateStore,
+    getInteractiveFlowStateStore,
+    setInteractiveFlowStateStore,
+} from './interactive-flow-state.store';
 
 const phone = '5511999999999';
 const createdMessageId = 'message-created';
@@ -307,6 +312,9 @@ beforeEach(() => {
     );
     __testables.setEscalationStateRepository(escalationRepository);
     __testables.limparMemoriaConversa(phone);
+    setInteractiveFlowStateStore(
+        new InMemoryInteractiveFlowStateStore({ now: () => currentTime }),
+    );
 
     mocks.findClient.mockResolvedValue({
         id: 'client-1',
@@ -552,5 +560,189 @@ describe('gemini pending context', () => {
         });
         expect(JSON.stringify(entry)).not.toContain('5511999999999');
         warn.mockRestore();
+    });
+});
+
+describe('gemini interactive flow context', () => {
+    const marcador =
+        'Contexto do fluxo interativo em andamento (listas e botões enviados pelo backend)';
+
+    function seedFlow(
+        estado: Parameters<
+            ReturnType<typeof getInteractiveFlowStateStore>['set']
+        >[1] = {
+            serviceId: service.id,
+            data: '2026-12-14',
+            etapa: 'periodo',
+        },
+    ): void {
+        getInteractiveFlowStateStore().set(phone, estado);
+    }
+
+    it('injeta serviço, servicoId, data e etapa quando há estado e não há rascunho', async () => {
+        seedFlow();
+
+        await processarMensagemWhatsapp(phone, 'às 10', 'message-current');
+
+        const prompt = latestGeminiRequest().config.systemInstruction;
+        expect(prompt).toContain(marcador);
+        expect(prompt).toContain(`serviço="${service.nome}"`);
+        expect(prompt).toContain(`servicoId="${service.id}"`);
+        expect(prompt).toContain('(2026-12-14)');
+        expect(prompt).toContain('botões de período');
+        expect(prompt).toContain('não pergunte o serviço de novo');
+    });
+
+    it('informa o período quando já escolhido', async () => {
+        seedFlow({
+            serviceId: service.id,
+            data: '2026-12-14',
+            periodo: 't',
+            etapa: 'horario',
+        });
+
+        await processarMensagemWhatsapp(
+            phone,
+            'tem de tarde?',
+            'message-current',
+        );
+
+        const prompt = latestGeminiRequest().config.systemInstruction;
+        expect(prompt).toContain('período: tarde');
+        expect(prompt).toContain('lista de horários enviada');
+    });
+
+    it('troca de serviço por texto: o contexto diz que o pedido novo prevalece', async () => {
+        seedFlow();
+
+        await processarMensagemWhatsapp(
+            phone,
+            'quero só barba',
+            'message-current',
+        );
+
+        const prompt = latestGeminiRequest().config.systemInstruction;
+        expect(prompt).toContain(marcador);
+        expect(prompt).toContain(
+            'se o cliente pedir outra coisa (outro serviço, cancelar, remarcar, falar com o barbeiro), o pedido novo prevalece',
+        );
+        expect(prompt).toContain(
+            'chame buscarServicos apenas se o cliente mudar de serviço',
+        );
+        expect(prompt).toContain(
+            'o pedido novo do cliente prevalece (outro serviço, cancelar, remarcar, falar com o barbeiro)',
+        );
+    });
+
+    it('o system prompt mantém as regras de nunca reutilizar lista antiga', async () => {
+        const prompt = __testables.buildSystemPrompt();
+
+        expect(prompt).toContain('Nunca reutilize nem edite lista antiga');
+        expect(prompt).toContain('Contexto do fluxo interativo em andamento');
+    });
+
+    it('estado expirado não gera bloco', async () => {
+        seedFlow();
+        currentTime = new Date(currentTime.getTime() + 30 * 60 * 1000);
+        vi.setSystemTime(currentTime);
+
+        await processarMensagemWhatsapp(phone, 'às 10', 'message-current');
+
+        expect(latestGeminiRequest().config.systemInstruction).not.toContain(
+            marcador,
+        );
+    });
+
+    it('sem estado não gera bloco', async () => {
+        await processarMensagemWhatsapp(phone, 'às 10', 'message-current');
+
+        expect(latestGeminiRequest().config.systemInstruction).not.toContain(
+            marcador,
+        );
+    });
+
+    it('serviço inexistente no estado não gera bloco', async () => {
+        seedFlow({ serviceId: 'missing-service', etapa: 'dia' });
+
+        await processarMensagemWhatsapp(phone, 'oi', 'message-current');
+
+        expect(latestGeminiRequest().config.systemInstruction).not.toContain(
+            marcador,
+        );
+    });
+
+    it('com rascunho existente o bloco não é injetado', async () => {
+        await seedDraft();
+        await seedSentSummary();
+        seedFlow();
+
+        await processarMensagemWhatsapp(phone, 'às 10', 'message-current');
+
+        const prompt = latestGeminiRequest().config.systemInstruction;
+        expect(prompt).toContain('Rascunho pendente:');
+        expect(prompt).not.toContain(marcador);
+    });
+
+    it('salvar o rascunho limpa o estado', async () => {
+        seedFlow();
+
+        const prepared = await __testables.prepararAgendamentoTool(
+            phone,
+            createdMessageId,
+            {
+                nomeCliente: draftValues.nomeCliente,
+                servicoId: service.id,
+                dataHoraInicio: '2026-10-17T15:00:00-03:00',
+            },
+            ['João Silva'],
+        );
+
+        expect(prepared.sucesso).toBe(true);
+        expect(getInteractiveFlowStateStore().get(phone)).toBeNull();
+    });
+
+    it('preparação rejeitada não limpa o estado', async () => {
+        seedFlow();
+
+        const prepared = await __testables.prepararAgendamentoTool(
+            phone,
+            createdMessageId,
+            {
+                nomeCliente: draftValues.nomeCliente,
+                servicoId: 'missing-service',
+                dataHoraInicio: '2026-10-17T15:00:00-03:00',
+            },
+            ['João Silva'],
+        );
+
+        expect(prepared.sucesso).toBe(false);
+        expect(getInteractiveFlowStateStore().get(phone)).not.toBeNull();
+    });
+
+    it('escalar para humano limpa o estado', async () => {
+        seedFlow();
+        vi.mocked(escalationRepository.escalar).mockResolvedValue({
+            novaEscalada: false,
+        } as never);
+        vi.mocked(escalationRepository.reivindicarAviso).mockResolvedValue({
+            reivindicado: false,
+        } as never);
+
+        await __testables.escalarParaHumano(phone, 'palavra_chave');
+
+        expect(getInteractiveFlowStateStore().get(phone)).toBeNull();
+    });
+
+    it('humano ativo ignora a mensagem e não consulta o Gemini', async () => {
+        seedFlow();
+        escalationRepository.obter = vi.fn().mockResolvedValue({
+            estado: EstadoEscalonamento.HUMANO_ATIVO,
+            escaladoEm: currentTime,
+        });
+        vi.spyOn(console, 'debug').mockImplementation(() => {});
+
+        await processarMensagemWhatsapp(phone, 'Outro dia', 'message-current');
+
+        expect(mocks.generateContent).not.toHaveBeenCalled();
     });
 });
