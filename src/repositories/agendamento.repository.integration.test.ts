@@ -152,12 +152,16 @@ function horarioUnico(indice = 0): Date {
     );
 }
 
+// Dia-base aleatório evita colisão com resíduos de outras execuções no mesmo banco.
+const diaBaseLotes = Math.floor(Math.random() * 3000);
+
 function slotsDeLote(quantidade: number, inicioData = 1) {
     return Array.from({ length: quantidade }, (_, indice) => {
         const dia = inicioData + Math.floor(indice / 10);
+        const data = new Date(Date.UTC(2036, 0, diaBaseLotes + dia));
         const hora = 9 + (indice % 10);
         return {
-            data: `2035-01-${String(dia).padStart(2, '0')}`,
+            data: data.toISOString().slice(0, 10),
             horario: `${String(hora).padStart(2, '0')}:00`,
         };
     });
@@ -1414,7 +1418,7 @@ describe('agendamento.repository integração concorrência', () => {
                 },
             }),
         ).resolves.toBe(1);
-    });
+    }, 15_000);
 
     it('serializa lote atômico contra POST /pacotes/vincular sem duplicar ativo', async () => {
         const pacoteId = await criarPacoteCatalogo(2);

@@ -62,6 +62,7 @@ import {
 import {
     INTERACTIVE_DAY_LIST_BUTTON,
     INTERACTIVE_DAY_LIST_SECTION,
+    INTERACTIVE_DIRECT_LIST_MAX_SLOTS,
     INTERACTIVE_MORE_SLOTS_TITLE,
     INTERACTIVE_NO_AVAILABLE_DAYS_TEXT,
     INTERACTIVE_OTHER_DAY_DESCRIPTION,
@@ -72,6 +73,7 @@ import {
     INTERACTIVE_SLOT_LIST_PROMPT,
     INTERACTIVE_SLOT_LIST_SECTION,
     INTERACTIVE_SLOT_LOAD_FAILED_TEXT,
+    INTERACTIVE_SLOT_PAGE_SIZE,
     INTERACTIVE_SLOT_UNAVAILABLE_TEXT,
     INTERACTIVE_SLOT_VALIDATION_FAILED_TEXT,
     INTERACTIVE_STALE_DAY_TEXT,
@@ -101,7 +103,6 @@ const NO_SERVICES_TEXT =
 const SERVICE_NOT_AVAILABLE_TEXT =
     'Esse serviço não está mais disponível. Escolha outro serviço:';
 const INTERACTIVE_MENU_SENT_AT = new Map<string, number>();
-const INTERACTIVE_SLOT_PAGE_SIZE = 8;
 type InteractivePeriod = 'm' | 't' | 'n';
 type InteractivePagePeriod = InteractivePeriod | 'a';
 type HorariosDiaInterativo = Awaited<
@@ -614,6 +615,9 @@ function paginarHorarios(
     horarios: string[],
     offset: number,
 ): { horarios: string[]; proximoOffset: number | null } {
+    if (offset === 0 && horarios.length <= INTERACTIVE_DIRECT_LIST_MAX_SLOTS) {
+        return { horarios, proximoOffset: null };
+    }
     const pagina = horarios.slice(offset, offset + INTERACTIVE_SLOT_PAGE_SIZE);
     const proximoOffset =
         offset + pagina.length < horarios.length
@@ -750,7 +754,7 @@ async function mostrarHorariosDia(
         return;
     }
 
-    if (disponibilidade.horarios.length <= 9) {
+    if (disponibilidade.horarios.length <= INTERACTIVE_DIRECT_LIST_MAX_SLOTS) {
         await enviarListaHorarios(
             phone,
             disponibilidade,

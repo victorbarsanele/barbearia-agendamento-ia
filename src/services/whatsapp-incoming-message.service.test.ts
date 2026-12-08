@@ -291,18 +291,56 @@ describe('interactive deterministic slot selection', () => {
         expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
     });
 
-    it('shows all nine slots and Outro dia without period buttons', async () => {
+    function gerarHorarios(inicio: string, quantidade: number): string[] {
+        const [h, m] = inicio.split(':').map(Number);
+        return Array.from({ length: quantidade }, (_, index) => {
+            const minutos = h * 60 + m + index * 30;
+            return `${String(Math.floor(minutos / 60)).padStart(2, '0')}:${String(minutos % 60).padStart(2, '0')}`;
+        });
+    }
+
+    function ultimasRows(): { id: string; title: string }[] {
+        const message = interactiveMocks.send.mock.calls.at(-1)?.[1];
+        expect(message?.type).toBe('list');
+        return message?.type === 'list' ? message.rows : [];
+    }
+
+    it('shows all nine slots plus Outro dia, without Mais horários or period buttons', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const horarios = gerarHorarios('09:00', 9);
+        setDaySlots(horarios);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`dia:${serviceId}:${compactDate}`),
+        );
+
+        const rows = ultimasRows();
+        expect(rows.map((row) => row.title)).toEqual([
+            ...horarios,
+            'Outro dia',
+        ]);
+        expect(rows).toHaveLength(10);
+        expect(rows.at(-1)?.id).toBe(`svc:${serviceId}`);
+    });
+
+    it('offers period buttons for ten slots split across two periods', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        setDaySlots(gerarHorarios('09:00', 10));
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`dia:${serviceId}:${compactDate}`),
+        );
+
+        const message = interactiveMocks.send.mock.calls.at(-1)?.[1];
+        expect(message?.type).toBe('buttons');
+    });
+
+    it('offers morning, afternoon and night buttons when all three have slots', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         setDaySlots([
-            '09:00',
-            '09:30',
-            '10:00',
-            '10:30',
-            '11:00',
-            '11:30',
-            '12:00',
-            '12:30',
-            '13:00',
+            ...gerarHorarios('08:00', 4),
+            ...gerarHorarios('12:00', 4),
+            ...gerarHorarios('18:00', 4),
         ]);
 
         await processarMensagemRecebida(
@@ -310,11 +348,63 @@ describe('interactive deterministic slot selection', () => {
         );
 
         const message = interactiveMocks.send.mock.calls.at(-1)?.[1];
-        expect(message?.type).toBe('list');
-        expect(message?.type === 'list' ? message.rows : []).toHaveLength(10);
-        expect(
-            message?.type === 'list' ? message.rows.at(-1)?.id : undefined,
-        ).toBe(`svc:${serviceId}`);
+        expect(message?.type === 'buttons' ? message.buttons : []).toEqual([
+            { id: `per:${serviceId}:${compactDate}:m`, title: 'Manhã' },
+            { id: `per:${serviceId}:${compactDate}:t`, title: 'Tarde' },
+            { id: `per:${serviceId}:${compactDate}:n`, title: 'Noite' },
+        ]);
+    });
+
+    it('shows a period with exactly nine slots plus Outro dia without Mais horários', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const tarde = gerarHorarios('12:00', 9);
+        setDaySlots([...gerarHorarios('09:00', 3), ...tarde]);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`per:${serviceId}:${compactDate}:t`),
+        );
+
+        const rows = ultimasRows();
+        expect(rows.map((row) => row.title)).toEqual([...tarde, 'Outro dia']);
+    });
+
+    it('paginates a single period of ten slots and shows the remaining two via mais:a:8', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const horarios = gerarHorarios('12:00', 10);
+        setDaySlots(horarios);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`dia:${serviceId}:${compactDate}`),
+        );
+        expect(ultimasRows().map((row) => row.title)).toEqual([
+            ...horarios.slice(0, 8),
+            'Mais horários',
+            'Outro dia',
+        ]);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`mais:${serviceId}:${compactDate}:a:8`),
+        );
+        expect(ultimasRows().map((row) => row.title)).toEqual([
+            ...horarios.slice(8),
+            'Outro dia',
+        ]);
+    });
+
+    it('honors an old mais:8 click on a nine-slot list by showing the ninth slot', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        const horarios = gerarHorarios('09:00', 9);
+        setDaySlots(horarios);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`mais:${serviceId}:${compactDate}:a:8`),
+        );
+
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(ultimasRows().map((row) => row.title)).toEqual([
+            horarios[8],
+            'Outro dia',
+        ]);
     });
 
     it('skips period buttons when a single period has ten slots', async () => {
