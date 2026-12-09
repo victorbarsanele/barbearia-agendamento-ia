@@ -2291,9 +2291,20 @@ export interface DiaDisponivelInterativo {
     quantidadeHorarios: number;
 }
 
+export interface OpcoesDiasDisponiveisInterativos {
+    /** YYYY-MM-DD, inclusivo. Antes de hoje vale hoje. */
+    aPartirDe?: string;
+    /** Máximo de dias devolvidos (padrão 9). */
+    limite?: number;
+}
+
 export interface ResultadoDiasDisponiveisInterativos {
     servico: Servico | null;
     dias: DiaDisponivelInterativo[];
+    /** Hoje em Brasília (YYYY-MM-DD). */
+    hoje?: string;
+    /** Último dia do horizonte da agenda (YYYY-MM-DD). */
+    horizonteAte?: string;
     diaSelecionadoDisponivel?: boolean;
     mensagemBloqueioTotal?: string;
 }
@@ -2563,6 +2574,7 @@ export async function revalidarHorarioInterativo(
 export async function calcularDiasDisponiveisInterativos(
     servicoId: string,
     dataSelecionada?: string,
+    opcoes: OpcoesDiasDisponiveisInterativos = {},
 ): Promise<ResultadoDiasDisponiveisInterativos> {
     const inicioCalculo = Date.now();
     const agora = new Date();
@@ -2590,16 +2602,22 @@ export async function calcularDiasDisponiveisInterativos(
             leiturasParalelas: 4,
             houveParalelismo: true,
         });
-        return { servico: null, dias: [] };
+        return { servico: null, dias: [], hoje, horizonteAte };
     }
+    const inicioBusca =
+        opcoes.aPartirDe !== undefined &&
+        parseDateOnly(opcoes.aPartirDe) &&
+        opcoes.aPartirDe > hoje
+            ? opcoes.aPartirDe
+            : hoje;
     const dias = buscarProximasDatasDisponiveisPuro(
-        hoje,
+        inicioBusca,
         horizonteAte,
         configuracao,
         servico,
         dados,
         {
-            limiteDatas: 9,
+            limiteDatas: opcoes.limite ?? 9,
             limiteHorariosPorData: 0,
             incluirDataInicial: true,
             incluirContagemTotal: true,
@@ -2701,6 +2719,8 @@ export async function calcularDiasDisponiveisInterativos(
     return {
         servico,
         dias,
+        hoje,
+        horizonteAte,
         ...(diaSelecionadoDisponivel === undefined
             ? {}
             : { diaSelecionadoDisponivel }),
@@ -3261,6 +3281,8 @@ const DESCRICAO_ETAPA_FLUXO_INTERATIVO: Record<
     string
 > = {
     dia: 'lista de dias enviada, aguardando o cliente escolher o dia',
+    data_digitada:
+        'o cliente escolheu "Outro dia" e foi convidado a digitar a data desejada (ex.: 23/12), aguardando a data',
     periodo:
         'botões de período (manhã, tarde, noite) enviados para a data, aguardando o cliente escolher o período',
     horario:

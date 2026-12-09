@@ -3459,6 +3459,60 @@ describe('dias disponíveis para agendamento interativo', () => {
         ).toHaveBeenCalledOnce();
     });
 
+    it('paginates from a cursor date with a custom limit using the same single snapshot', async () => {
+        vi.mocked(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).mockResolvedValue([]);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+
+        const primeira = await calcularDiasDisponiveisInterativos(
+            servicoBase.id,
+            undefined,
+            { limite: 10 },
+        );
+        expect(primeira.dias).toHaveLength(10);
+        expect(primeira.hoje).toBe('2026-07-21');
+        expect(primeira.horizonteAte).toBe('2026-08-10');
+
+        const cursor = primeira.dias[8].data;
+        const segunda = await calcularDiasDisponiveisInterativos(
+            servicoBase.id,
+            undefined,
+            { aPartirDe: cursor, limite: 10 },
+        );
+
+        expect(segunda.dias[0].data).toBe(cursor);
+        expect(segunda.dias.every((dia) => dia.data >= cursor)).toBe(true);
+        expect(segunda.dias.every((dia) => dia.data <= '2026-08-10')).toBe(
+            true,
+        );
+        expect(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).toHaveBeenCalledTimes(2);
+    });
+
+    it('clamps a past cursor to today and returns no days past the horizon', async () => {
+        vi.mocked(
+            agendamentoRepository.listarAgendamentosAtivosNaJanela,
+        ).mockResolvedValue([]);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+
+        const passado = await calcularDiasDisponiveisInterativos(
+            servicoBase.id,
+            undefined,
+            { aPartirDe: '2026-01-01', limite: 3 },
+        );
+        const alemDoHorizonte = await calcularDiasDisponiveisInterativos(
+            servicoBase.id,
+            undefined,
+            { aPartirDe: '2026-09-01', limite: 3 },
+        );
+
+        expect(passado.dias).toHaveLength(3);
+        expect(passado.dias[0].data).toBe('2026-07-21');
+        expect(alemDoHorizonte.dias).toEqual([]);
+    });
+
     it('calculates one day from the shared offer rules and one local-day window', async () => {
         const bookings = [
             {

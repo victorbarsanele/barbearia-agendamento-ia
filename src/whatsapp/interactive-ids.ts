@@ -5,6 +5,8 @@ export type DecodedInteractiveAction =
     | { type: 'service'; serviceId: string }
     | { type: 'day'; serviceId: string; date: string }
     | { type: 'other-date'; serviceId: string }
+    /** Próxima página da lista de dias; `date` é o primeiro dia da página (YYYYMMDD, inclusivo). */
+    | { type: 'days-more'; serviceId: string; date: string }
     | {
           type: 'period';
           serviceId: string;
@@ -113,6 +115,18 @@ export function encodeInteractiveAction(
         return `dia:outra:${action.serviceId}`;
     }
 
+    if (action.type === 'days-more') {
+        const encoded = `dmais:${action.serviceId}:${action.date}`;
+        if (
+            !validServiceIdForPrefix(action.serviceId, 'dmais:') ||
+            !validDate(action.date) ||
+            encoded.length > MAX_INTERACTIVE_ID_LENGTH
+        ) {
+            throw new Error('ID de serviço interativo inválido.');
+        }
+        return encoded;
+    }
+
     if (action.type === 'period') {
         const encoded = `per:${action.serviceId}:${action.date}:${action.period}`;
         if (
@@ -194,6 +208,20 @@ export function decodeInteractiveAction(
         return validServiceIdForPrefix(serviceId, 'dia:outra:')
             ? { type: 'other-date', serviceId }
             : null;
+    }
+
+    if (value.startsWith('dmais:')) {
+        const parts = value.slice('dmais:'.length).split(':');
+        const [serviceId, date] = parts;
+        if (
+            parts.length !== 2 ||
+            !validServiceIdForPrefix(serviceId, 'dmais:') ||
+            !validDate(date) ||
+            value.length > MAX_INTERACTIVE_ID_LENGTH
+        ) {
+            return null;
+        }
+        return { type: 'days-more', serviceId, date };
     }
 
     if (value.startsWith('dia:')) {

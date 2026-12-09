@@ -3,7 +3,11 @@ import { normalizarTelefone } from '../utils/telefone';
 export const DEFAULT_INTERACTIVE_FLOW_TTL_MS = 30 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
-export type EtapaFluxoInterativo = 'dia' | 'periodo' | 'horario';
+export type EtapaFluxoInterativo =
+    | 'dia'
+    | 'data_digitada'
+    | 'periodo'
+    | 'horario';
 export type PeriodoFluxoInterativo = 'm' | 't' | 'n' | 'a';
 
 export interface EstadoFluxoInterativo {

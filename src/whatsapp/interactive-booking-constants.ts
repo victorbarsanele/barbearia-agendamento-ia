@@ -19,7 +19,21 @@ export const INTERACTIVE_PERIOD_LIST_PROMPT = 'Escolha um período para';
 export const INTERACTIVE_MORE_SLOTS_TITLE = 'Mais horários';
 export const INTERACTIVE_OTHER_DAY_TITLE = 'Outro dia';
 export const INTERACTIVE_OTHER_DAY_DESCRIPTION = 'Escolha outro dia';
+export const INTERACTIVE_MORE_DAYS_TITLE = 'Mais dias';
+export const INTERACTIVE_ASK_DATE_TEXT =
+    'Digite a data que você quer, por exemplo 23/12 ou "dia 23".';
+export const INTERACTIVE_INVALID_DATE_TEXT =
+    'Essa data não existe. Digite uma data válida, por exemplo 23/12 ou "dia 23".';
+export const INTERACTIVE_PAST_DATE_TEXT =
+    'Essa data já passou. Digite uma data a partir de hoje, por exemplo 23/12.';
+export const INTERACTIVE_NO_MORE_DAYS_TEXT =
+    'Não há mais dias com horários disponíveis depois desses.';
 export const INTERACTIVE_LIST_MAX_ROWS = 10;
+/** Dias pedidos por página: 9 cabem sem "Mais dias"; o 10º indica que há mais. */
+export const INTERACTIVE_DAY_LOOKAHEAD = INTERACTIVE_LIST_MAX_ROWS;
+export const INTERACTIVE_DIRECT_LIST_MAX_DAYS = INTERACTIVE_LIST_MAX_ROWS - 1;
+export const INTERACTIVE_DAY_PAGE_SIZE = INTERACTIVE_LIST_MAX_ROWS - 2;
+export const INTERACTIVE_NEAREST_DAYS_LIMIT = 3;
 export const INTERACTIVE_DIRECT_LIST_MAX_SLOTS = INTERACTIVE_LIST_MAX_ROWS - 1;
 export const INTERACTIVE_SLOT_PAGE_SIZE = INTERACTIVE_LIST_MAX_ROWS - 2;
 export const INTERACTIVE_PERIOD_TITLES = {

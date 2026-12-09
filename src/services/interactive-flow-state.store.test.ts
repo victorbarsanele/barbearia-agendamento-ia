@@ -162,3 +162,19 @@ describe('getInteractiveFlowStateStore', () => {
         vi.useRealTimers();
     });
 });
+
+describe('etapa data_digitada', () => {
+    it('grava e lê a etapa sem data nem período', () => {
+        const { store } = criar();
+
+        store.set(phone, { serviceId: 'svc1', etapa: 'data_digitada' });
+
+        const estado = store.get(phone);
+        expect(estado).toMatchObject({
+            serviceId: 'svc1',
+            etapa: 'data_digitada',
+        });
+        expect(estado).not.toHaveProperty('data');
+        expect(estado).not.toHaveProperty('periodo');
+    });
+});
