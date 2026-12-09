@@ -60,12 +60,23 @@ import {
     encodeInteractiveAction,
     type DecodedInteractiveAction,
 } from '../whatsapp/interactive-ids';
+import { interpretarDataDigitada } from '../whatsapp/interactive-date-parser';
+import { chaveDataEmBrasilia } from '../utils/dia-semana';
 import {
+    INTERACTIVE_ASK_DATE_TEXT,
     INTERACTIVE_DAY_LIST_BUTTON,
     INTERACTIVE_DAY_LIST_SECTION,
+    INTERACTIVE_DAY_LOOKAHEAD,
+    INTERACTIVE_DAY_PAGE_SIZE,
+    INTERACTIVE_DIRECT_LIST_MAX_DAYS,
     INTERACTIVE_DIRECT_LIST_MAX_SLOTS,
+    INTERACTIVE_INVALID_DATE_TEXT,
+    INTERACTIVE_MORE_DAYS_TITLE,
     INTERACTIVE_MORE_SLOTS_TITLE,
+    INTERACTIVE_NEAREST_DAYS_LIMIT,
     INTERACTIVE_NO_AVAILABLE_DAYS_TEXT,
+    INTERACTIVE_NO_MORE_DAYS_TEXT,
+    INTERACTIVE_PAST_DATE_TEXT,
     INTERACTIVE_OTHER_DAY_DESCRIPTION,
     INTERACTIVE_OTHER_DAY_TITLE,
     INTERACTIVE_PERIOD_LIST_PROMPT,
@@ -377,13 +388,34 @@ async function processarAcaoInterativa(
     action: DecodedInteractiveAction,
     usageContext: GeminiUsageContext,
 ): Promise<void> {
-    if (action.type === 'service' || action.type === 'other-date') {
+    if (action.type === 'service') {
+        await atualizarListaDias(phone, action.serviceId);
+        return;
+    }
+
+    if (action.type === 'other-date') {
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId: action.serviceId,
+            etapa: 'data_digitada',
+        });
+        await sendWhatsAppText(phone, INTERACTIVE_ASK_DATE_TEXT);
+        return;
+    }
+
+    if (action.type === 'days-more') {
         try {
-            const disponibilidade = await calcularDiasDisponiveisInterativos(
+            const data = `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`;
+            const disponibilidade = await buscarPaginaDias(
                 action.serviceId,
+                data,
             );
             if (!disponibilidade.servico) {
                 await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+                return;
+            }
+            if (disponibilidade.dias.length === 0) {
+                await sendWhatsAppText(phone, INTERACTIVE_NO_MORE_DAYS_TEXT);
+                await atualizarListaDias(phone, action.serviceId);
                 return;
             }
             await enviarListaDias(
@@ -551,15 +583,25 @@ async function processarAcaoInterativa(
     }
 }
 
+function buscarPaginaDias(
+    servicoId: string,
+    aPartirDe?: string,
+): ReturnType<typeof calcularDiasDisponiveisInterativos> {
+    return calcularDiasDisponiveisInterativos(servicoId, undefined, {
+        limite: INTERACTIVE_DAY_LOOKAHEAD,
+        ...(aPartirDe === undefined ? {} : { aPartirDe }),
+    });
+}
+
 async function enviarListaDias(
     phone: string,
     servico: NonNullable<
         Awaited<ReturnType<typeof servicoRepository.buscarPorId>>
     >,
     dados?: Awaited<ReturnType<typeof calcularDiasDisponiveisInterativos>>,
+    aviso?: string,
 ): Promise<void> {
-    const disponibilidade =
-        dados ?? (await calcularDiasDisponiveisInterativos(servico.id));
+    const disponibilidade = dados ?? (await buscarPaginaDias(servico.id));
     if (disponibilidade.mensagemBloqueioTotal) {
         getInteractiveFlowStateStore().clear(phone);
         await sendWhatsAppText(phone, disponibilidade.mensagemBloqueioTotal);
@@ -571,7 +613,13 @@ async function enviarListaDias(
         return;
     }
 
-    const rows = disponibilidade.dias.slice(0, 9).map((dia) => ({
+    // Até 9 dias cabem com "Outro dia"; com mais, 8 dias + "Mais dias" + "Outro dia" (10 rows).
+    const temMais =
+        disponibilidade.dias.length > INTERACTIVE_DIRECT_LIST_MAX_DAYS;
+    const diasVisiveis = temMais
+        ? disponibilidade.dias.slice(0, INTERACTIVE_DAY_PAGE_SIZE)
+        : disponibilidade.dias;
+    const rows = diasVisiveis.map((dia) => ({
         id: encodeInteractiveAction({
             type: 'day',
             serviceId: servico.id,
@@ -583,9 +631,21 @@ async function enviarListaDias(
                 ? '1 horário disponível'
                 : `${dia.quantidadeHorarios} horários disponíveis`,
     }));
+    const primeiroDiaDaProximaPagina = disponibilidade.dias[diasVisiveis.length];
+    if (temMais && primeiroDiaDaProximaPagina) {
+        rows.push({
+            id: encodeInteractiveAction({
+                type: 'days-more',
+                serviceId: servico.id,
+                date: primeiroDiaDaProximaPagina.data.replaceAll('-', ''),
+            }),
+            title: INTERACTIVE_MORE_DAYS_TITLE,
+            description: '',
+        });
+    }
     rows.push({
         id: encodeInteractiveAction({
-            type: 'service',
+            type: 'other-date',
             serviceId: servico.id,
         }),
         title: INTERACTIVE_OTHER_DAY_TITLE,
@@ -594,7 +654,7 @@ async function enviarListaDias(
 
     await sendWhatsAppInteractive(phone, {
         type: 'list',
-        body: `Escolha o dia para ${servico.nome}:`,
+        body: `${aviso ? `${aviso}\n\n` : ''}Escolha o dia para ${servico.nome}:`,
         buttonLabel: INTERACTIVE_DAY_LIST_BUTTON,
         sectionTitle: INTERACTIVE_DAY_LIST_SECTION,
         rows,
@@ -658,8 +718,7 @@ async function atualizarListaDias(
     servicoId: string,
 ): Promise<void> {
     try {
-        const disponibilidade =
-            await calcularDiasDisponiveisInterativos(servicoId);
+        const disponibilidade = await buscarPaginaDias(servicoId);
         if (!disponibilidade.servico) {
             await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
             return;
@@ -1340,6 +1399,95 @@ function normalizarTextoAtalho(text: string): string {
         .trim();
 }
 
+/**
+ * Etapa `data_digitada`: interpreta a data sem Gemini. Devolve false quando o
+ * texto não é uma data, para o chamador seguir ao Gemini com o estado injetado.
+ */
+async function processarDataDigitada(
+    phone: string,
+    text: string,
+    serviceId: string,
+): Promise<boolean> {
+    const hoje = chaveDataEmBrasilia(new Date());
+    const interpretada = interpretarDataDigitada(text, hoje);
+    if (!interpretada) {
+        return false;
+    }
+
+    // Renova o TTL do estado: o cliente continua na etapa de data.
+    const manterEtapa = () =>
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId,
+            etapa: 'data_digitada',
+        });
+
+    if (interpretada.tipo === 'invalida' || interpretada.tipo === 'passado') {
+        manterEtapa();
+        await sendWhatsAppText(
+            phone,
+            interpretada.tipo === 'invalida'
+                ? INTERACTIVE_INVALID_DATE_TEXT
+                : INTERACTIVE_PAST_DATE_TEXT,
+        );
+        return true;
+    }
+
+    const { data } = interpretada;
+    try {
+        const horarios = await calcularHorariosDiaInterativo(serviceId, data);
+        if (horarios.status === 'snapshot_indisponivel') {
+            manterEtapa();
+            await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
+            return true;
+        }
+        if (!horarios.servico) {
+            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+            return true;
+        }
+        if (horarios.horarios.length > 0) {
+            await mostrarHorariosDia(phone, horarios);
+            return true;
+        }
+
+        const proximos = await calcularDiasDisponiveisInterativos(
+            serviceId,
+            undefined,
+            { aPartirDe: data, limite: INTERACTIVE_NEAREST_DAYS_LIMIT },
+        );
+        if (!proximos.servico) {
+            await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+            return true;
+        }
+        const dataFormatada = formatarDataDaLista(data);
+        if (proximos.horizonteAte && data > proximos.horizonteAte) {
+            await sendWhatsAppText(
+                phone,
+                `Só consigo agendar até ${formatarDataDaLista(proximos.horizonteAte)}. ${dataFormatada} está fora desse período.`,
+            );
+            await atualizarListaDias(phone, serviceId);
+            return true;
+        }
+        if (proximos.dias.length === 0) {
+            await sendWhatsAppText(
+                phone,
+                `Não há horários livres em ${dataFormatada} nem nos dias seguintes.`,
+            );
+            await atualizarListaDias(phone, serviceId);
+            return true;
+        }
+        await enviarListaDias(
+            phone,
+            proximos.servico,
+            proximos,
+            `Não há horários livres em ${dataFormatada}. Estes são os dias com vaga mais próximos.`,
+        );
+    } catch {
+        manterEtapa();
+        await sendWhatsAppText(phone, INTERACTIVE_SLOT_LOAD_FAILED_TEXT);
+    }
+    return true;
+}
+
 // Deliberado: o rate limit já contou este texto como texto livre (janela e teto diário); o atalho não altera isso.
 async function tentarAtalhoTextoFluxoInterativo(
     phone: string,
@@ -1354,13 +1502,21 @@ async function tentarAtalhoTextoFluxoInterativo(
 
     const normalizado = normalizarTextoAtalho(text);
     if (normalizado === 'outro dia') {
+        // Com a lista de dias na tela, "outro dia" pede a data digitada; nas demais
+        // etapas volta à lista de dias, para nunca repetir a mesma mensagem.
         await processarAcaoInterativa(
             phone,
             message,
-            { type: 'other-date', serviceId: estado.serviceId },
+            estado.etapa === 'dia'
+                ? { type: 'other-date', serviceId: estado.serviceId }
+                : { type: 'service', serviceId: estado.serviceId },
             usageContext,
         );
         return true;
+    }
+
+    if (estado.etapa === 'data_digitada') {
+        return processarDataDigitada(phone, text, estado.serviceId);
     }
 
     let periodo: InteractivePeriod;

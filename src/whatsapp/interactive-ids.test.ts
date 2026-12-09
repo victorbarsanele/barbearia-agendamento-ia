@@ -127,3 +127,62 @@ describe('interactive action IDs', () => {
         ).toThrow('ID de serviço interativo inválido.');
     });
 });
+
+describe('days-more action IDs', () => {
+    it('round-trips dmais IDs', () => {
+        const action = {
+            type: 'days-more',
+            serviceId: 'c123abc',
+            date: '20261218',
+        } as const;
+
+        expect(encodeInteractiveAction(action)).toBe('dmais:c123abc:20261218');
+        expect(decodeInteractiveAction('dmais:c123abc:20261218')).toEqual(
+            action,
+        );
+    });
+
+    it.each([
+        'dmais:c123abc',
+        'dmais::20261218',
+        'dmais:c123abc:20260231',
+        'dmais:c123abc:2026121',
+        'dmais:c123abc:20261218:1',
+        'dmais:c1/23:20261218',
+    ])('rejects malformed ID %s', (id) => {
+        expect(decodeInteractiveAction(id)).toBeNull();
+    });
+
+    it('refuses to encode invalid dates and oversized IDs', () => {
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'days-more',
+                serviceId: 'c123abc',
+                date: '20260231',
+            }),
+        ).toThrow('ID de serviço interativo inválido.');
+        expect(() =>
+            encodeInteractiveAction({
+                type: 'days-more',
+                serviceId: 'a'.repeat(200),
+                date: '20261218',
+            }),
+        ).toThrow('ID de serviço interativo inválido.');
+    });
+
+    it('keeps the existing formats unchanged', () => {
+        expect(decodeInteractiveAction('dia:outra:c123abc')).toEqual({
+            type: 'other-date',
+            serviceId: 'c123abc',
+        });
+        expect(decodeInteractiveAction('dia:c123abc:20261218')).toEqual({
+            type: 'day',
+            serviceId: 'c123abc',
+            date: '20261218',
+        });
+        expect(decodeInteractiveAction('svc:c123abc')).toEqual({
+            type: 'service',
+            serviceId: 'c123abc',
+        });
+    });
+});

@@ -970,6 +970,8 @@ describe('processarMensagemRecebida', () => {
 
         expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
             'c123456789012345678901234',
+            undefined,
+            { limite: 10 },
         );
         expect(interactiveMocks.send).toHaveBeenCalledWith(
             phone,
@@ -985,7 +987,7 @@ describe('processarMensagemRecebida', () => {
                         description: '3 horários disponíveis',
                     },
                     {
-                        id: 'svc:c123456789012345678901234',
+                        id: 'dia:outra:c123456789012345678901234',
                         title: 'Outro dia',
                         description: 'Escolha outro dia',
                     },
@@ -1138,7 +1140,23 @@ describe('processarMensagemRecebida', () => {
         );
     });
 
-    it('reopens the day list for Outro dia without calling Gemini', async () => {
+    it('asks for a typed date on dia:outra instead of resending the day list', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('dia:outra:c123456789012345678901234'),
+        );
+
+        expect(calcularDiasDisponiveisInterativos).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Digite a data'),
+        );
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('reopens the day list for the Outro dia row of the slot list (svc ID) without calling Gemini', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         const service = criarServico({ nome: 'Barba premium' });
         vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
@@ -1153,11 +1171,13 @@ describe('processarMensagemRecebida', () => {
         });
 
         await processarMensagemRecebida(
-            criarReplyInterativo('dia:outra:c123456789012345678901234'),
+            criarReplyInterativo('svc:c123456789012345678901234'),
         );
 
         expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
             service.id,
+            undefined,
+            { limite: 10 },
         );
         expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
         expect(interactiveMocks.send).toHaveBeenCalledWith(
@@ -2204,8 +2224,7 @@ describe('interactive flow state', () => {
             });
         });
 
-        it('other-date mantém o serviço e limpa data e período', async () => {
-            setDays();
+        it('other-date mantém o serviço, limpa data e período e aguarda a data digitada', async () => {
             store().set(phone, {
                 serviceId,
                 data: date,
@@ -2218,7 +2237,10 @@ describe('interactive flow state', () => {
             );
 
             const estado = store().get(phone);
-            expect(estado).toMatchObject({ serviceId, etapa: 'dia' });
+            expect(estado).toMatchObject({
+                serviceId,
+                etapa: 'data_digitada',
+            });
             expect(estado).not.toHaveProperty('data');
             expect(estado).not.toHaveProperty('periodo');
         });
@@ -2324,6 +2346,8 @@ describe('interactive flow state', () => {
 
             expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
                 serviceId,
+                undefined,
+                { limite: 10 },
             );
             expect(interactiveMocks.send).toHaveBeenCalledWith(
                 phone,
@@ -2341,13 +2365,17 @@ describe('interactive flow state', () => {
         it.each(['outro dia', '  OUTRO   DIA!! ', 'Outro dia.'])(
             'normaliza "%s"',
             async (texto) => {
-                setDays();
                 store().set(phone, { serviceId, etapa: 'dia' });
 
                 await processarMensagemRecebida(criarMensagem(texto));
 
-                expect(interactiveMocks.send).toHaveBeenCalledOnce();
+                expect(sendWhatsAppText).toHaveBeenCalledOnce();
+                expect(interactiveMocks.send).not.toHaveBeenCalled();
                 expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+                expect(store().get(phone)).toMatchObject({
+                    serviceId,
+                    etapa: 'data_digitada',
+                });
             },
         );
 
@@ -2485,7 +2513,6 @@ describe('interactive flow state', () => {
         });
 
         it('texto equivalente conta na janela e no teto diário como texto', async () => {
-            setDays();
             store().set(phone, { serviceId, etapa: 'dia' });
             const countMessages = vi.spyOn(
                 escalationRepository,
@@ -2498,7 +2525,7 @@ describe('interactive flow state', () => {
                 phone,
                 expect.objectContaining({ contabilizarNaJanela: true }),
             );
-            expect(interactiveMocks.send).toHaveBeenCalledOnce();
+            expect(sendWhatsAppText).toHaveBeenCalledOnce();
         });
 
         it('bloqueio por rate limit impede o atalho', async () => {
@@ -2512,6 +2539,341 @@ describe('interactive flow state', () => {
 
             expect(interactiveMocks.send).not.toHaveBeenCalled();
             expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('paginação dos dias e data digitada', () => {
+        const hojeIso = '2026-12-09';
+
+        function diasConsecutivos(
+            quantidade: number,
+            inicio = '2026-12-10',
+        ): Array<{
+            data: string;
+            diaSemana: string;
+            quantidadeHorarios: number;
+        }> {
+            return Array.from({ length: quantidade }, (_, index) => {
+                const d = new Date(`${inicio}T12:00:00Z`);
+                d.setUTCDate(d.getUTCDate() + index);
+                return {
+                    data: d.toISOString().slice(0, 10),
+                    diaSemana: 'dia',
+                    quantidadeHorarios: 2,
+                };
+            });
+        }
+
+        function ultimaLista(): {
+            body: string;
+            rows: Array<{ id: string; title: string }>;
+        } | null {
+            const message = interactiveMocks.send.mock.calls.at(-1)?.[1];
+            return message?.type === 'list' ? message : null;
+        }
+
+        function simularAgenda(
+            todos: ReturnType<typeof diasConsecutivos>,
+            horizonteAte = '2027-03-31',
+        ): void {
+            vi.mocked(calcularDiasDisponiveisInterativos).mockImplementation(
+                async (_id, _sel, opcoes) => ({
+                    servico: service as never,
+                    hoje: hojeIso,
+                    horizonteAte,
+                    dias: todos
+                        .filter((dia) => dia.data >= (opcoes?.aPartirDe ?? ''))
+                        .slice(0, opcoes?.limite ?? 9),
+                }),
+            );
+        }
+
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-12-09T15:00:00.000Z'));
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('mostra 9 dias mais Outro dia, sem Mais dias, quando tudo cabe', async () => {
+            simularAgenda(diasConsecutivos(9));
+
+            await processarMensagemRecebida(
+                criarReplyInterativo(`svc:${serviceId}`),
+            );
+
+            const rows = ultimaLista()?.rows ?? [];
+            expect(rows).toHaveLength(10);
+            expect(rows.map((row) => row.title)).not.toContain('Mais dias');
+            expect(rows.at(-1)?.id).toBe(`dia:outra:${serviceId}`);
+        });
+
+        it('com mais de 9 dias mostra 8 dias, Mais dias (cursor no 9º) e Outro dia', async () => {
+            const todos = diasConsecutivos(12);
+            simularAgenda(todos);
+
+            await processarMensagemRecebida(
+                criarReplyInterativo(`svc:${serviceId}`),
+            );
+
+            const rows = ultimaLista()?.rows ?? [];
+            expect(rows).toHaveLength(10);
+            expect(rows[8]).toMatchObject({
+                id: `dmais:${serviceId}:${todos[8].data.replaceAll('-', '')}`,
+                title: 'Mais dias',
+            });
+            expect(rows[9]?.id).toBe(`dia:outra:${serviceId}`);
+        });
+
+        it('clique em Mais dias pede a página a partir do cursor', async () => {
+            simularAgenda(diasConsecutivos(12));
+
+            await processarMensagemRecebida(
+                criarReplyInterativo(`dmais:${serviceId}:20261218`),
+            );
+
+            expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
+                serviceId,
+                undefined,
+                { limite: 10, aPartirDe: '2026-12-18' },
+            );
+            expect(ultimaLista()?.rows[0]?.id).toBe(
+                `dia:${serviceId}:20261218`,
+            );
+            expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        });
+
+        it('Mais dias sem dias restantes avisa e volta à primeira página', async () => {
+            vi.mocked(calcularDiasDisponiveisInterativos)
+                .mockResolvedValueOnce({
+                    servico: service as never,
+                    dias: [],
+                })
+                .mockResolvedValueOnce({
+                    servico: service as never,
+                    dias: diasConsecutivos(2),
+                });
+
+            await processarMensagemRecebida(
+                criarReplyInterativo(`dmais:${serviceId}:20270301`),
+            );
+
+            expect(sendWhatsAppText).toHaveBeenCalledWith(
+                phone,
+                expect.stringContaining('Não há mais dias'),
+            );
+            expect(ultimaLista()?.rows[0]?.id).toBe(
+                `dia:${serviceId}:20261210`,
+            );
+        });
+
+        it('percorrer todas as páginas cobre cada dia uma vez, termina e nunca repete a lista', async () => {
+            const todos = diasConsecutivos(30);
+            simularAgenda(todos);
+            await processarMensagemRecebida(
+                criarReplyInterativo(`svc:${serviceId}`),
+            );
+
+            const vistos: string[] = [];
+            const primeirosDias: string[] = [];
+            let paginas = 0;
+            for (;;) {
+                paginas += 1;
+                expect(paginas).toBeLessThan(10);
+                const rows = ultimaLista()?.rows ?? [];
+                expect(rows.length).toBeLessThanOrEqual(10);
+                const dias = rows
+                    .filter((row) => row.id.startsWith('dia:c'))
+                    .map((row) => row.id.split(':')[2]);
+                primeirosDias.push(dias[0]);
+                vistos.push(...dias);
+                const mais = rows.find((row) => row.id.startsWith('dmais:'));
+                if (!mais) {
+                    break;
+                }
+                await processarMensagemRecebida(criarReplyInterativo(mais.id));
+            }
+
+            expect(vistos).toEqual(
+                todos.map((dia) => dia.data.replaceAll('-', '')),
+            );
+            expect(new Set(primeirosDias).size).toBe(primeirosDias.length);
+        });
+
+        it('data digitada com horários mostra os horários sem Gemini', async () => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+            interactiveMocks.calcularHorariosDia.mockResolvedValue({
+                status: 'ok',
+                servico: service as never,
+                data: '2026-12-23',
+                horarios: ['10:00', '11:00'],
+            });
+
+            await processarMensagemRecebida(criarMensagem('23/12'));
+
+            expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledWith(
+                serviceId,
+                '2026-12-23',
+            );
+            expect(ultimaLista()?.rows[0]?.id).toBe(
+                `hor:${serviceId}:202612231000`,
+            );
+            expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['dia 23', '2026-12-23'],
+            ['23', '2026-12-23'],
+            ['5/1', '2027-01-05'],
+            ['dia 5', '2027-01-05'],
+            ['23/12/2026', '2026-12-23'],
+        ])('interpreta "%s" como %s', async (texto, esperado) => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+            interactiveMocks.calcularHorariosDia.mockResolvedValue({
+                status: 'ok',
+                servico: service as never,
+                data: esperado,
+                horarios: ['10:00'],
+            });
+
+            await processarMensagemRecebida(criarMensagem(texto));
+
+            expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledWith(
+                serviceId,
+                esperado,
+            );
+        });
+
+        it('número solto fora da etapa data_digitada vai ao Gemini', async () => {
+            store().set(phone, { serviceId, etapa: 'dia' });
+
+            await processarMensagemRecebida(criarMensagem('23'));
+
+            expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
+            expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+        });
+
+        it.each([
+            ['31/02', 'não existe'],
+            ['01/12/2026', 'já passou'],
+            ['03/12', 'já passou'],
+        ])('"%s" responde "%s" e mantém a etapa', async (texto, trecho) => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+
+            await processarMensagemRecebida(criarMensagem(texto));
+
+            expect(sendWhatsAppText).toHaveBeenCalledWith(
+                phone,
+                expect.stringContaining(trecho),
+            );
+            expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
+            expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+            expect(store().get(phone)).toMatchObject({
+                etapa: 'data_digitada',
+            });
+        });
+
+        it('data sem vagas oferece os dias com vaga mais próximos', async () => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+            interactiveMocks.calcularHorariosDia.mockResolvedValue({
+                status: 'ok',
+                servico: service as never,
+                data: '2026-12-25',
+                horarios: [],
+            });
+            simularAgenda(diasConsecutivos(5, '2026-12-26'));
+
+            await processarMensagemRecebida(criarMensagem('25/12'));
+
+            expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledWith(
+                serviceId,
+                undefined,
+                { aPartirDe: '2026-12-25', limite: 3 },
+            );
+            const lista = ultimaLista();
+            expect(lista?.body).toContain('Não há horários livres em');
+            expect(lista?.rows.map((row) => row.id)).toEqual([
+                `dia:${serviceId}:20261226`,
+                `dia:${serviceId}:20261227`,
+                `dia:${serviceId}:20261228`,
+                `dia:outra:${serviceId}`,
+            ]);
+            expect(store().get(phone)).toMatchObject({ etapa: 'dia' });
+        });
+
+        it('data fora do horizonte avisa o limite e reabre a primeira página', async () => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+            interactiveMocks.calcularHorariosDia.mockResolvedValue({
+                status: 'ok',
+                servico: service as never,
+                data: '2027-01-15',
+                horarios: [],
+            });
+            vi.mocked(calcularDiasDisponiveisInterativos)
+                .mockResolvedValueOnce({
+                    servico: service as never,
+                    hoje: hojeIso,
+                    horizonteAte: '2026-12-31',
+                    dias: [],
+                })
+                .mockResolvedValueOnce({
+                    servico: service as never,
+                    dias: diasConsecutivos(2),
+                });
+
+            await processarMensagemRecebida(criarMensagem('15/01'));
+
+            expect(sendWhatsAppText).toHaveBeenCalledWith(
+                phone,
+                expect.stringContaining('Só consigo agendar até'),
+            );
+            expect(ultimaLista()?.rows[0]?.id).toBe(
+                `dia:${serviceId}:20261210`,
+            );
+        });
+
+        it('texto que não é data cai no Gemini e mantém a etapa', async () => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+
+            await processarMensagemRecebida(
+                criarMensagem('quero cortar o cabelo amanhã'),
+            );
+
+            expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+            expect(store().get(phone)).toMatchObject({
+                etapa: 'data_digitada',
+            });
+        });
+
+        it('"outro dia" na etapa data_digitada volta à lista de dias', async () => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+            simularAgenda(diasConsecutivos(3));
+
+            await processarMensagemRecebida(criarMensagem('outro dia'));
+
+            expect(ultimaLista()?.rows[0]?.id).toBe(
+                `dia:${serviceId}:20261210`,
+            );
+            expect(store().get(phone)).toMatchObject({ etapa: 'dia' });
+        });
+
+        it('falha ao consultar horários da data digitada avisa e mantém a etapa', async () => {
+            store().set(phone, { serviceId, etapa: 'data_digitada' });
+            interactiveMocks.calcularHorariosDia.mockRejectedValue(
+                new Error('falha'),
+            );
+
+            await processarMensagemRecebida(criarMensagem('23/12'));
+
+            expect(sendWhatsAppText).toHaveBeenCalledWith(
+                phone,
+                expect.stringContaining('Não consegui consultar'),
+            );
+            expect(store().get(phone)).toMatchObject({
+                etapa: 'data_digitada',
+            });
         });
     });
 });
