@@ -1370,6 +1370,18 @@ describe('processarMensagemRecebida', () => {
         expect(interactiveMocks.send).toHaveBeenCalledTimes(2);
     });
 
+    it('sends the menu for a composed greeting without calling Gemini', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+
+        await processarMensagemRecebida({
+            ...criarMensagem('oi, tudo bem?'),
+            phone: '5511888000002',
+        });
+
+        expect(interactiveMocks.send).toHaveBeenCalledOnce();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
     it('does not send the greeting menu with a pending draft or when the flag is off', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         await pendingRepository.salvar({
