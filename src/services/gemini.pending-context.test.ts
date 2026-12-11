@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
     createBooking: vi.fn(),
     validateAvailability: vi.fn(),
     findClient: vi.fn(),
+    listClients: vi.fn(),
     listServices: vi.fn(),
     generateContent: vi.fn(),
     sendWhatsAppText: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock('../repositories/bloqueio.repository', () => ({
 }));
 vi.mock('../repositories/cliente.repository', () => ({
     buscarPorTelefone: mocks.findClient,
-    listarTodos: vi.fn().mockResolvedValue([]),
+    listarTodos: mocks.listClients,
     criar: vi.fn(),
 }));
 vi.mock('../repositories/servico.repository', () => ({
@@ -321,6 +322,7 @@ beforeEach(() => {
         nome: 'Cliente Teste',
         telefone: phone,
     });
+    mocks.listClients.mockResolvedValue([]);
     mocks.listServices.mockResolvedValue([service]);
     mocks.validateAvailability.mockResolvedValue({
         dataHoraInicio: draftValues.dataHoraInicio,
@@ -347,6 +349,20 @@ afterEach(() => {
 });
 
 describe('gemini pending context', () => {
+    it('mantém o nome no rascunho de cliente não cadastrado', async () => {
+        mocks.findClient.mockResolvedValue(null);
+        await seedDraft();
+        await seedSentSummary();
+
+        const prompt = (await sendAmbiguousTurn()).config.systemInstruction;
+
+        expect(prompt).toContain('- Nome: João Silva');
+        expect(prompt).toContain('nome=João Silva');
+        expect(prompt).not.toContain(
+            'O cliente deste número de WhatsApp já está cadastrado',
+        );
+    });
+
     it('inclui contexto e confirmation tool para rascunho anterior ambíguo', async () => {
         const log = vi.spyOn(console, 'info').mockImplementation(() => {});
         await seedDraft();
@@ -368,7 +384,11 @@ describe('gemini pending context', () => {
         expect(prompt).toContain('IDs e códigos internos (cuid)');
         expect(prompt).toContain('nunca em texto ao cliente');
         expect(prompt).toContain('servicoId=service-cut');
-        expect(prompt).toContain('nome=João Silva');
+        expect(prompt).not.toContain('nome=João Silva');
+        expect(prompt).not.toContain('- Nome:');
+        expect(prompt).toContain(
+            'O cliente deste número de WhatsApp já está cadastrado',
+        );
         expect(prompt).toContain(
             'o telefone do rascunho é o número deste WhatsApp',
         );
