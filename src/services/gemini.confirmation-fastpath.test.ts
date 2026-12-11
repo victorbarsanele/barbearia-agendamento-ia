@@ -122,7 +122,7 @@ import { processarMensagemRecebida } from './whatsapp-incoming-message.service';
 const phone = '5511999999999';
 const creationId = 'message-created';
 const summary =
-    'Resumo do seu agendamento:\n- Serviço: Corte\n- Data: terça-feira, 20/10/2026, às 13:00\n- Nome: João Silva\n- Telefone: (11) 99999-9999\n\n*Para confirmar, responda SIM.* Seu horário só será reservado depois da sua confirmação. Se algo estiver errado, me diga o que corrigir.';
+    'Resumo do seu agendamento:\n- Serviço: Corte\n- Data: terça-feira, 20/10/2026, às 13:00\n- Telefone: (11) 99999-9999\n\n*Para confirmar, responda SIM.* Seu horário só será reservado depois da sua confirmação. Se algo estiver errado, me diga o que corrigir.';
 const draftValues = {
     nomeCliente: 'João Silva',
     telefoneCliente: phone,
@@ -660,10 +660,7 @@ describe('gemini confirmation fast path', () => {
             }),
         ).resolves.toBe(true);
 
-        const expectedSummary = summary.replace(
-            '- Nome: Cliente',
-            '- Nome: João Silva',
-        );
+        const expectedSummary = summary;
         expect(mocks.generateContent).not.toHaveBeenCalled();
         expect(mocks.findClient).toHaveBeenCalledTimes(1);
         expect(mocks.validateAvailability).toHaveBeenCalledTimes(1);
@@ -720,24 +717,35 @@ describe('gemini confirmation fast path', () => {
         expect(history).toContain(expectedSummary);
     });
 
-    it.each([
-        {
-            nome: 'cliente não cadastrado',
-            cliente: null,
-            motivo: 'cliente_nao_cadastrado',
+    it.each(['João', 'Thomas Guaçu', 'Cliente 2'])(
+        'sends the summary without the registered name "%s"',
+        async (nome) => {
+            mocks.findClient.mockResolvedValue({
+                id: 'client-1',
+                nome,
+                telefone: phone,
+            });
+
+            await expect(
+                tentarResumoDeterministicoInterativo({
+                    phone,
+                    messageId: 'message-slot',
+                    servicoId: 'servico-1',
+                    data: '2026-10-20',
+                    horario: '13:00',
+                    textoHandoff: 'Quero agendar',
+                }),
+            ).resolves.toBe(true);
+
+            expect(mocks.sendWhatsAppText).toHaveBeenCalledWith(phone, summary);
+            await expect(
+                pendingRepository.obterValido(phone, currentTime),
+            ).resolves.toMatchObject({ nomeCliente: nome });
         },
-        {
-            nome: 'nome de uma palavra',
-            cliente: { id: 'client-1', nome: 'João', telefone: phone },
-            motivo: 'nome_cadastrado_invalido',
-        },
-        {
-            nome: 'placeholder no cadastro',
-            cliente: { id: 'client-1', nome: 'Cliente', telefone: phone },
-            motivo: 'nome_cadastrado_invalido',
-        },
-    ])('falls back when $nome', async ({ cliente, motivo }) => {
-        mocks.findClient.mockResolvedValue(cliente);
+    );
+
+    it('falls back when cliente não cadastrado', async () => {
+        mocks.findClient.mockResolvedValue(null);
         const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 
         await expect(
@@ -751,7 +759,9 @@ describe('gemini confirmation fast path', () => {
             }),
         ).resolves.toBe(false);
 
-        expect(info).toHaveBeenCalledWith('hor_resumo_fallback', { motivo });
+        expect(info).toHaveBeenCalledWith('hor_resumo_fallback', {
+            motivo: 'cliente_nao_cadastrado',
+        });
         expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
         expect(mocks.generateContent).not.toHaveBeenCalled();
         await expect(
@@ -916,9 +926,7 @@ describe('gemini confirmation fast path', () => {
 
         const summarySent = mocks.sendWhatsAppText.mock.calls[0]?.[1];
         expect(summarySent).not.toContain('Uso 1 de 4');
-        expect(summarySent).toBe(
-            summary.replace('- Nome: Cliente', '- Nome: João Silva'),
-        );
+        expect(summarySent).toBe(summary);
 
         await processarMensagemWhatsapp(phone, 'sim', 'message-confirm');
 
@@ -1039,7 +1047,7 @@ describe('gemini confirmation fast path', () => {
             );
 
             expect(result.resumo).toBe(
-                `Resumo do seu agendamento:\n- Serviço: Corte\n- Data: quinta-feira, 15/10/2026, às ${horario}\n- Nome: Cliente\n- Telefone: (11) 99999-9999\n\n⚠️ Atenção: este horário é daqui a ${antecedencia} min (às ${horario}). Você consegue chegar na barbearia a tempo? Responda *sim* em até ${expiraEmMin} min para confirmar.\n\n*Para confirmar, responda SIM.* Seu horário só será reservado depois da sua confirmação. Se algo estiver errado, me diga o que corrigir.`,
+                `Resumo do seu agendamento:\n- Serviço: Corte\n- Data: quinta-feira, 15/10/2026, às ${horario}\n- Telefone: (11) 99999-9999\n\n⚠️ Atenção: este horário é daqui a ${antecedencia} min (às ${horario}). Você consegue chegar na barbearia a tempo? Responda *sim* em até ${expiraEmMin} min para confirmar.\n\n*Para confirmar, responda SIM.* Seu horário só será reservado depois da sua confirmação. Se algo estiver errado, me diga o que corrigir.`,
             );
         },
     );

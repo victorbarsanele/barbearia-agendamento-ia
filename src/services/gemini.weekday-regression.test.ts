@@ -179,7 +179,7 @@ describe('calendário e validação de weekday do Gemini', () => {
         ).resolves.toMatchObject({ nomeCliente: 'João Silva' });
     });
 
-    it('usa nome armazenado de Cliente existente sem validar nome do modelo', async () => {
+    it('grava nome do Cliente existente no rascunho sem exibi-lo no resumo', async () => {
         mocks.buscarCliente.mockResolvedValue({
             id: 'cliente-existente',
             nome: 'Maria da Conceição',
@@ -198,7 +198,8 @@ describe('calendário e validação de weekday do Gemini', () => {
         );
 
         expect(result.sucesso).toBe(true);
-        expect(result.resumo).toContain('Nome: Maria da Conceição');
+        expect(result.resumo).not.toContain('Nome:');
+        expect(result.resumo).not.toContain('Maria da Conceição');
         await expect(
             pendingRepository.obterValido(phone, new Date()),
         ).resolves.toMatchObject({ nomeCliente: 'Maria da Conceição' });
