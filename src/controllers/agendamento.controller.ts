@@ -292,6 +292,38 @@ export async function vincularPacote(
     }
 }
 
+export async function listarNumerosDoPacote(
+    request: FastifyRequest<{ Params: AgendamentoParams }>,
+    reply: FastifyReply,
+): Promise<void> {
+    try {
+        void reply.send(
+            await agendamentoService.listarNumerosDoPacote(request.params.id),
+        );
+    } catch (error) {
+        handleError(error, reply);
+    }
+}
+
+export async function trocarNumeroNoPacote(
+    request: FastifyRequest<{
+        Params: AgendamentoParams;
+        Body: { numero: number };
+    }>,
+    reply: FastifyReply,
+): Promise<void> {
+    try {
+        void reply.send(
+            await agendamentoService.trocarNumeroNoPacote(
+                request.params.id,
+                request.body.numero,
+            ),
+        );
+    } catch (error) {
+        handleError(error, reply);
+    }
+}
+
 export async function desvincularPacote(
     request: FastifyRequest<{ Params: AgendamentoParams }>,
     reply: FastifyReply,

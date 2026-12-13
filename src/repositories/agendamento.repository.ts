@@ -14,6 +14,7 @@ import {
     chaveDataEmBrasilia,
     intervaloDoDiaEmBrasilia,
 } from '../utils/dia-semana';
+import { renumerarUsosAgendados } from '../utils/renumerar-pacote';
 import { avaliarElegibilidadeAvaliacao } from '../services/comprovante-midia';
 import { measureConfirmationPhase } from '../utils/confirmation-timing';
 import * as clienteRepository from './cliente.repository';
@@ -743,12 +744,57 @@ async function atualizarStatusConformeSaldos(
     });
 }
 
+/**
+ * Trava os agendamentos numeráveis do par pacote+serviço. Deve rodar antes do
+ * lock do saldo, mantendo a ordem Agendamento -> saldo.
+ */
+async function bloquearAgendamentosDoPacote(
+    tx: Transacao,
+    pacoteClienteId: string,
+    servicoId: string,
+): Promise<void> {
+    await tx.$queryRaw(Prisma.sql`
+        SELECT "id" FROM "agendamentos"
+        WHERE "pacoteClienteId" = ${pacoteClienteId}
+          AND "servicoId" = ${servicoId}
+          AND status <> ${StatusAgendamento.CANCELADO}
+        ORDER BY "id"
+        FOR UPDATE
+    `);
+}
+
+async function listarUsosNumerados(
+    tx: Transacao,
+    pacoteClienteId: string,
+    servicoId: string,
+) {
+    const agendamentos = await tx.agendamento.findMany({
+        where: {
+            pacoteClienteId,
+            servicoId,
+            status: { not: StatusAgendamento.CANCELADO },
+            numeroNoPacote: { not: null },
+        },
+        select: {
+            id: true,
+            numeroNoPacote: true,
+            dataHoraInicio: true,
+            concluido: true,
+        },
+        orderBy: [{ numeroNoPacote: 'asc' }, { id: 'asc' }],
+    });
+    return agendamentos.flatMap(({ numeroNoPacote, ...agendamento }) =>
+        numeroNoPacote === null ? [] : [{ ...agendamento, numeroNoPacote }],
+    );
+}
+
 export async function atualizarUsosAnteriores(
     pacoteClienteId: string,
     servicoId: string,
     novosUsosAnteriores: number,
 ): Promise<PacoteCliente> {
     return prisma.$transaction(async (tx) => {
+        await bloquearAgendamentosDoPacote(tx, pacoteClienteId, servicoId);
         const saldos = await tx.$queryRaw<
             {
                 id: string;
@@ -795,17 +841,16 @@ export async function atualizarUsosAnteriores(
             );
         }
 
-        const agendamentosOcupados = await tx.agendamento.count({
-            where: {
-                pacoteClienteId,
-                servicoId,
-                status: { not: StatusAgendamento.CANCELADO },
-                numeroNoPacote: { lte: novosUsosAnteriores },
-            },
-        });
-        if (agendamentosOcupados > 0) {
+        const usos = await listarUsosNumerados(tx, pacoteClienteId, servicoId);
+        const renumerados = renumerarUsosAgendados(
+            usos,
+            saldo.usosAnteriores,
+            novosUsosAnteriores,
+            saldo.quantidadeTotal,
+        );
+        if (!renumerados) {
             throw new AppError(
-                'Não é possível definir usosAnteriores: existe agendamento não cancelado ocupando número afetado.',
+                'Os agendamentos não cabem no pacote com essa quantidade de usos anteriores. Cancele um agendamento antes.',
                 409,
             );
         }
@@ -824,6 +869,18 @@ export async function atualizarUsosAnteriores(
             );
         }
 
+        const numeroAtual = new Map(
+            usos.map((uso) => [uso.id, uso.numeroNoPacote]),
+        );
+        for (const { id, numeroNoPacote } of renumerados) {
+            if (numeroAtual.get(id) !== numeroNoPacote) {
+                await tx.agendamento.update({
+                    where: { id },
+                    data: { numeroNoPacote },
+                });
+            }
+        }
+
         await tx.pacoteClienteServico.update({
             where: { id: saldo.id },
             data: {
@@ -833,6 +890,132 @@ export async function atualizarUsosAnteriores(
         });
 
         return atualizarStatusConformeSaldos(tx, pacoteClienteId);
+    });
+}
+
+async function carregarNumerosDoPacote(
+    tx: Transacao,
+    agendamentoId: string,
+) {
+    const agendamento = await tx.agendamento.findUnique({
+        where: { id: agendamentoId },
+        select: { pacoteClienteId: true, servicoId: true },
+    });
+    if (!agendamento) {
+        throw new AppError('Agendamento não encontrado.', 404);
+    }
+    const { pacoteClienteId, servicoId } = agendamento;
+    if (!pacoteClienteId) {
+        throw new AppError('Agendamento não está vinculado a pacote.', 409);
+    }
+
+    const saldo = await tx.pacoteClienteServico.findUnique({
+        where: {
+            pacoteClienteId_servicoId: { pacoteClienteId, servicoId },
+        },
+        select: {
+            quantidadeTotal: true,
+            usosAnteriores: true,
+            quantidadeRestante: true,
+            pacoteCliente: { select: { status: true } },
+        },
+    });
+    if (!saldo) {
+        throw new AppError('Serviço não encontrado no pacote do cliente.', 404);
+    }
+
+    return {
+        agendamentoId,
+        pacoteClienteId,
+        servicoId,
+        statusPacote: saldo.pacoteCliente.status,
+        total: saldo.quantidadeTotal,
+        usosAnteriores: saldo.usosAnteriores,
+        quantidadeRestante: saldo.quantidadeRestante,
+        usos: await listarUsosNumerados(tx, pacoteClienteId, servicoId),
+    };
+}
+
+export type NumerosDoPacote = Awaited<
+    ReturnType<typeof carregarNumerosDoPacote>
+>;
+
+export async function listarNumerosDoPacote(
+    agendamentoId: string,
+): Promise<NumerosDoPacote> {
+    return prisma.$transaction((tx) =>
+        carregarNumerosDoPacote(tx, agendamentoId),
+    );
+}
+
+/**
+ * Muda o número de um uso dentro do pacote, sem alterar saldo. Se o número de
+ * destino estiver ocupado, os dois agendamentos trocam entre si.
+ */
+export async function trocarNumeroNoPacote(
+    agendamentoId: string,
+    numero: number,
+): Promise<NumerosDoPacote> {
+    return prisma.$transaction(async (tx) => {
+        const preLeitura = await tx.agendamento.findUnique({
+            where: { id: agendamentoId },
+            select: { pacoteClienteId: true, servicoId: true },
+        });
+        if (!preLeitura) {
+            throw new AppError('Agendamento não encontrado.', 404);
+        }
+        if (!preLeitura.pacoteClienteId) {
+            throw new AppError('Agendamento não está vinculado a pacote.', 409);
+        }
+
+        await bloquearAgendamentosDoPacote(
+            tx,
+            preLeitura.pacoteClienteId,
+            preLeitura.servicoId,
+        );
+        await tx.$queryRaw(Prisma.sql`
+            SELECT "id" FROM "pacotes_clientes_servicos"
+            WHERE "pacoteClienteId" = ${preLeitura.pacoteClienteId}
+              AND "servicoId" = ${preLeitura.servicoId}
+            FOR UPDATE
+        `);
+
+        const atual = await carregarNumerosDoPacote(tx, agendamentoId);
+        if (atual.statusPacote === StatusPacoteCliente.CANCELADO) {
+            throw new AppError('Pacote do cliente está cancelado.', 409);
+        }
+        const alvo = atual.usos.find((uso) => uso.id === agendamentoId);
+        if (!alvo) {
+            throw new AppError(
+                'Agendamento sem número no pacote. Atualize a agenda e tente novamente.',
+                409,
+            );
+        }
+        if (numero <= atual.usosAnteriores || numero > atual.total) {
+            throw new AppError(
+                `O número deve estar entre ${atual.usosAnteriores + 1} e ${atual.total}.`,
+                400,
+            );
+        }
+        if (numero === alvo.numeroNoPacote) {
+            return atual;
+        }
+
+        const ocupante = atual.usos.find(
+            (uso) => uso.numeroNoPacote === numero,
+        );
+        if (ocupante) {
+            await tx.agendamento.update({
+                where: { id: ocupante.id },
+                data: { numeroNoPacote: alvo.numeroNoPacote },
+            });
+        }
+        await tx.agendamento.update({
+            where: { id: agendamentoId },
+            data: { numeroNoPacote: numero },
+        });
+
+        return carregarNumerosDoPacote(tx, agendamentoId);
     });
 }
 

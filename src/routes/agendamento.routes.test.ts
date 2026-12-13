@@ -14,6 +14,8 @@ const serviceMocks = vi.hoisted(() => ({
     criarLote: vi.fn(),
     vincularPacote: vi.fn(),
     desvincularPacote: vi.fn(),
+    listarNumerosDoPacote: vi.fn(),
+    trocarNumeroNoPacote: vi.fn(),
     obterEstadoConclusao: vi.fn(() => ({
         concluidoEm: null,
         concluidoPor: null,
@@ -655,4 +657,53 @@ describe('resposta de listagem e detalhe', () => {
         expect(agendamentoService.listarComFiltros).not.toHaveBeenCalled();
         expect(agendamentoService.listarTodos).not.toHaveBeenCalled();
     });
+});
+
+describe('PATCH /agendamentos/:id/numero-pacote', () => {
+    let app: ReturnType<typeof Fastify>;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        app = Fastify();
+        await app.register(agendamentoRoutes);
+    });
+
+    afterEach(async () => {
+        await app.close();
+    });
+
+    it('repassa o número ao service', async () => {
+        vi.mocked(agendamentoService.trocarNumeroNoPacote).mockResolvedValue({
+            total: 3,
+        } as never);
+
+        const response = await app.inject({
+            method: 'PATCH',
+            url: '/agendamentos/agendamento-1/numero-pacote',
+            payload: { numero: 2 },
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ total: 3 });
+        expect(agendamentoService.trocarNumeroNoPacote).toHaveBeenCalledWith(
+            'agendamento-1',
+            2,
+        );
+    });
+
+    it.each([{}, { numero: 0 }, { numero: 1.5 }])(
+        'rejeita corpo inválido %o',
+        async (payload) => {
+            const response = await app.inject({
+                method: 'PATCH',
+                url: '/agendamentos/agendamento-1/numero-pacote',
+                payload,
+            });
+
+            expect(response.statusCode).toBe(400);
+            expect(
+                agendamentoService.trocarNumeroNoPacote,
+            ).not.toHaveBeenCalled();
+        },
+    );
 });

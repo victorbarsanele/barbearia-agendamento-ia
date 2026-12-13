@@ -276,6 +276,15 @@ export function AgendamentosPage() {
         [dataSelecionadaKey],
     );
 
+    // Recarrega sem skeleton para não desmontar o modal aberto no card.
+    const handleNumeroAlterado = useCallback(() => {
+        listarAgendamentos(filtrosDoDia(dataSelecionadaKey))
+            .then(setAgendamentos)
+            .catch(() => {
+                setErro('Não foi possível atualizar a agenda.');
+            });
+    }, [dataSelecionadaKey]);
+
     const handleDiaAnterior = useCallback(() => {
         setDataSelecionadaKey((current) => addDaysToDateKey(current, -1));
     }, []);
@@ -441,6 +450,7 @@ export function AgendamentosPage() {
                             onConcluir={handleConcluir}
                             concluindo={concluindoId === agendamento.id}
                             onEnviarLembrete={handleEnviarLembrete}
+                            onNumeroAlterado={handleNumeroAlterado}
                             enviandoLembrete={
                                 enviandoLembreteId === agendamento.id
                             }

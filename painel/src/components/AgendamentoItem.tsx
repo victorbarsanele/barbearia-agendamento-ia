@@ -1,5 +1,12 @@
 import { useState } from 'react';
-import { Check, CheckCircle2, Clock, Package, Send } from 'lucide-react';
+import {
+    Check,
+    CheckCircle2,
+    Clock,
+    Package,
+    Pencil,
+    Send,
+} from 'lucide-react';
 import type { AgendamentoLista } from '../services/agendamentos.service';
 import { formatarNumeroNoPacote } from '../utils/numeroNoPacote';
 import { infoOrigemAgendamento } from '../utils/origemAgendamento.js';
@@ -9,6 +16,7 @@ import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { ConfirmDialog } from './ConfirmDialog';
+import { NumeroPacoteModal } from './NumeroPacoteModal';
 import { IconButton } from './ui/IconButton';
 import { SeloEncaixe } from './SeloEncaixe';
 
@@ -25,6 +33,7 @@ interface AgendamentoItemProps {
     onConcluir: (id: string, aplicarParaLote: boolean) => Promise<void>;
     concluindo: boolean;
     onEnviarLembrete: (id: string) => Promise<void>;
+    onNumeroAlterado: () => void;
     enviandoLembrete: boolean;
     agora: number;
 }
@@ -55,6 +64,7 @@ export function AgendamentoItem({
     onConcluir,
     concluindo,
     onEnviarLembrete,
+    onNumeroAlterado,
     enviandoLembrete,
     agora,
 }: AgendamentoItemProps) {
@@ -68,6 +78,12 @@ export function AgendamentoItem({
         useState(false);
     const [confirmacaoLembreteAberta, setConfirmacaoLembreteAberta] =
         useState(false);
+
+    const [numeroPacoteAberto, setNumeroPacoteAberto] = useState(false);
+    const rotuloNumero = formatarNumeroNoPacote(
+        agendamento.numeroNoPacote,
+        agendamento.totalServicoNoPacote,
+    );
 
     const fazPartesDeLote = Boolean(agendamento.loteId);
 
@@ -325,18 +341,22 @@ export function AgendamentoItem({
 
                         {agendamento.encaixe && <SeloEncaixe />}
 
-                        {agendamento.status !== 'CANCELADO' &&
-                            formatarNumeroNoPacote(
-                                agendamento.numeroNoPacote,
-                                agendamento.totalServicoNoPacote,
-                            ) && (
-                                <span className="ml-auto inline-flex w-fit items-center rounded-full bg-[var(--color-gold-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--color-gold)]">
-                                    {formatarNumeroNoPacote(
-                                        agendamento.numeroNoPacote,
-                                        agendamento.totalServicoNoPacote,
-                                    )}
+                        {agendamento.status !== 'CANCELADO' && rotuloNumero && (
+                            <button
+                                type="button"
+                                onClick={() => setNumeroPacoteAberto(true)}
+                                aria-label={`Alterar número no pacote: ${rotuloNumero}`}
+                                className="ml-auto inline-flex min-h-11 touch-manipulation items-center"
+                            >
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--color-gold)]/35 bg-[var(--color-gold-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--color-gold)]">
+                                    {rotuloNumero}
+                                    <Pencil
+                                        aria-hidden="true"
+                                        className="h-3 w-3"
+                                    />
                                 </span>
-                            )}
+                            </button>
+                        )}
                     </div>
                 )}
             </Card>
@@ -520,6 +540,16 @@ export function AgendamentoItem({
                         </div>
                     </Card>
                 </div>
+            )}
+
+            {numeroPacoteAberto && (
+                <NumeroPacoteModal
+                    agendamentoId={agendamento.id}
+                    clienteNome={agendamento.cliente.nome}
+                    servicoNome={agendamento.servico.nome}
+                    onFechar={() => setNumeroPacoteAberto(false)}
+                    onAlterado={onNumeroAlterado}
+                />
             )}
 
             <ConfirmDialog

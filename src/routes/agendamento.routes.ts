@@ -215,6 +215,39 @@ export async function agendamentoRoutes(app: FastifyInstance): Promise<void> {
         agendamentoController.desvincularPacote,
     );
 
+    const agendamentoParamsSchema = {
+        type: 'object',
+        required: ['id'],
+        additionalProperties: false,
+        properties: {
+            id: { type: 'string', minLength: 1 },
+        },
+    } as const;
+
+    app.get(
+        '/agendamentos/:id/numeros-pacote',
+        { schema: { params: agendamentoParamsSchema } },
+        agendamentoController.listarNumerosDoPacote,
+    );
+
+    app.patch(
+        '/agendamentos/:id/numero-pacote',
+        {
+            schema: {
+                params: agendamentoParamsSchema,
+                body: {
+                    type: 'object',
+                    required: ['numero'],
+                    additionalProperties: false,
+                    properties: {
+                        numero: { type: 'integer', minimum: 1 },
+                    },
+                },
+            },
+        },
+        agendamentoController.trocarNumeroNoPacote,
+    );
+
     const slotLoteSchema = {
         type: 'object',
         required: ['data', 'horario'],
