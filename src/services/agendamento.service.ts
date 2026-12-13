@@ -2404,6 +2404,30 @@ export async function vincularPacote(id: string, pacoteClienteId: string) {
     }
 }
 
+export async function listarNumerosDoPacote(id: string) {
+    try {
+        return await agendamentoRepository.listarNumerosDoPacote(id);
+    } catch (error) {
+        if (error instanceof AppError) {
+            throw error;
+        }
+
+        throw new AppError('Erro ao listar números do pacote.', 500);
+    }
+}
+
+export async function trocarNumeroNoPacote(id: string, numero: number) {
+    try {
+        return await agendamentoRepository.trocarNumeroNoPacote(id, numero);
+    } catch (error) {
+        if (error instanceof AppError) {
+            throw error;
+        }
+
+        throw new AppError('Erro ao alterar número do pacote.', 500);
+    }
+}
+
 export async function desvincularPacote(id: string) {
     try {
         const agendamento = await agendamentoRepository.buscarPorId(id);

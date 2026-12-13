@@ -24,6 +24,7 @@ import {
     listarTodos,
     prepararEncaixeDaAtualizacaoNaTransacao,
     reservarNumeroNoPacoteOportunistaNaTransacao,
+    trocarNumeroNoPacote,
     validarSobreposicaoNaTransacao,
 } from './agendamento.repository';
 
@@ -114,6 +115,7 @@ type PrismaTransactionMock = {
     };
     agendamento: {
         count: ReturnType<typeof vi.fn>;
+        findMany: ReturnType<typeof vi.fn>;
         update: ReturnType<typeof vi.fn>;
         updateMany: ReturnType<typeof vi.fn>;
         findUnique: ReturnType<typeof vi.fn>;
@@ -157,6 +159,7 @@ function configurarTransacao(saldoExistente: { id: string } | null) {
         },
         agendamento: {
             count: vi.fn().mockResolvedValue(0),
+            findMany: vi.fn().mockResolvedValue([]),
             update: vi.fn().mockResolvedValue({ id: 'agendamento-1' }),
             updateMany: vi.fn().mockResolvedValue({ count: 1 }),
             findUnique: vi
@@ -1116,7 +1119,8 @@ describe('agendamento.repository.atualizarUsosAnteriores', () => {
         quantidadeRestante: number;
     }) {
         const tx = configurarTransacao({ id: saldo.id });
-        tx.$queryRaw.mockResolvedValue([saldo]);
+        // 1ª consulta trava os agendamentos; a seguinte trava e lê o saldo.
+        tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValue([saldo]);
         tx.pacoteCliente.findUnique.mockResolvedValue({ status: 'ATIVO' });
         return tx;
     }
@@ -1148,18 +1152,44 @@ describe('agendamento.repository.atualizarUsosAnteriores', () => {
         ).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    it('rejeita número já ocupado por agendamento não cancelado', async () => {
+    it('renumera agendamentos que ocupavam os números afetados', async () => {
         const tx = configurarEdicao({
             id: 'pcs-1',
             quantidadeTotal: 4,
             usosAnteriores: 0,
             quantidadeRestante: 4,
         });
-        tx.agendamento.count.mockResolvedValue(1);
+        tx.agendamento.findMany.mockResolvedValue([
+            { id: 'ag-1', numeroNoPacote: 1 },
+            { id: 'ag-2', numeroNoPacote: 3 },
+        ]);
+
+        await atualizarUsosAnteriores('pacote-cliente-1', 'servico-1', 1);
+
+        expect(tx.agendamento.update).toHaveBeenCalledTimes(1);
+        expect(tx.agendamento.update).toHaveBeenCalledWith({
+            where: { id: 'ag-1' },
+            data: { numeroNoPacote: 2 },
+        });
+    });
+
+    it('rejeita quando os agendamentos não cabem no total', async () => {
+        const tx = configurarEdicao({
+            id: 'pcs-1',
+            quantidadeTotal: 2,
+            usosAnteriores: 0,
+            quantidadeRestante: 2,
+        });
+        tx.agendamento.findMany.mockResolvedValue([
+            { id: 'ag-1', numeroNoPacote: 1 },
+            { id: 'ag-2', numeroNoPacote: 2 },
+        ]);
 
         await expect(
             atualizarUsosAnteriores('pacote-cliente-1', 'servico-1', 1),
         ).rejects.toMatchObject({ statusCode: 409 });
+        expect(tx.agendamento.update).not.toHaveBeenCalled();
+        expect(tx.pacoteClienteServico.update).not.toHaveBeenCalled();
     });
 
     it('ajusta saldo e mantém pacote ativo no caminho feliz', async () => {
@@ -1653,5 +1683,81 @@ describe('agendamento.repository.listarSiblingsEditaveisDoLote', () => {
                 }),
             }),
         );
+    });
+});
+
+describe('agendamento.repository.trocarNumeroNoPacote', () => {
+    function configurarTroca(
+        usos: { id: string; numeroNoPacote: number }[],
+        opcoes: { usosAnteriores?: number; status?: string } = {},
+    ) {
+        const tx = configurarTransacao({ id: 'pcs-1' });
+        tx.$queryRaw.mockResolvedValue([]);
+        tx.agendamento.findUnique.mockResolvedValue({
+            pacoteClienteId: 'pacote-cliente-1',
+            servicoId: 'servico-1',
+        });
+        tx.pacoteClienteServico.findUnique.mockResolvedValue({
+            quantidadeTotal: 3,
+            usosAnteriores: opcoes.usosAnteriores ?? 0,
+            quantidadeRestante: 3,
+            pacoteCliente: { status: opcoes.status ?? 'ATIVO' },
+        });
+        tx.agendamento.findMany.mockResolvedValue(usos);
+        return tx;
+    }
+
+    it('troca os números quando o destino está ocupado', async () => {
+        const tx = configurarTroca([
+            { id: 'ag-1', numeroNoPacote: 1 },
+            { id: 'ag-2', numeroNoPacote: 2 },
+        ]);
+
+        await trocarNumeroNoPacote('ag-1', 2);
+
+        expect(tx.agendamento.update.mock.calls).toEqual([
+            [{ where: { id: 'ag-2' }, data: { numeroNoPacote: 1 } }],
+            [{ where: { id: 'ag-1' }, data: { numeroNoPacote: 2 } }],
+        ]);
+        expect(tx.pacoteClienteServico.update).not.toHaveBeenCalled();
+    });
+
+    it('move para número livre sem mexer nos demais', async () => {
+        const tx = configurarTroca([{ id: 'ag-1', numeroNoPacote: 1 }]);
+
+        await trocarNumeroNoPacote('ag-1', 3);
+
+        expect(tx.agendamento.update.mock.calls).toEqual([
+            [{ where: { id: 'ag-1' }, data: { numeroNoPacote: 3 } }],
+        ]);
+    });
+
+    it.each([1, 4])('rejeita número %i fora do intervalo', async (numero) => {
+        const tx = configurarTroca([{ id: 'ag-1', numeroNoPacote: 2 }], {
+            usosAnteriores: 1,
+        });
+
+        await expect(
+            trocarNumeroNoPacote('ag-1', numero),
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(tx.agendamento.update).not.toHaveBeenCalled();
+    });
+
+    it('rejeita pacote cancelado', async () => {
+        configurarTroca([{ id: 'ag-1', numeroNoPacote: 1 }], {
+            status: 'CANCELADO',
+        });
+
+        await expect(trocarNumeroNoPacote('ag-1', 2)).rejects.toMatchObject({
+            statusCode: 409,
+        });
+    });
+
+    it('rejeita agendamento sem número no pacote', async () => {
+        configurarTroca([]);
+
+        await expect(trocarNumeroNoPacote('ag-1', 2)).rejects.toMatchObject({
+            statusCode: 409,
+        });
     });
 });

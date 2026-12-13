@@ -286,6 +286,46 @@ export async function desvincularPacoteAgendamento(
     return handleResponse<Agendamento>(response);
 }
 
+export interface UsoNumerado {
+    id: string;
+    numeroNoPacote: number;
+    dataHoraInicio: string;
+    concluido: boolean;
+}
+
+export interface NumerosDoPacote {
+    agendamentoId: string;
+    pacoteClienteId: string;
+    servicoId: string;
+    statusPacote: 'ATIVO' | 'FINALIZADO' | 'CANCELADO';
+    total: number;
+    usosAnteriores: number;
+    quantidadeRestante: number;
+    usos: UsoNumerado[];
+}
+
+export async function listarNumerosDoPacote(
+    id: string,
+): Promise<NumerosDoPacote> {
+    const response = await apiFetch(`/api/agendamentos/${id}/numeros-pacote`);
+    return handleResponse<NumerosDoPacote>(response);
+}
+
+export async function trocarNumeroNoPacote(
+    id: string,
+    numero: number,
+): Promise<NumerosDoPacote> {
+    const response = await apiFetch(`/api/agendamentos/${id}/numero-pacote`, {
+        method: 'PATCH',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ numero }),
+    });
+
+    return handleResponse<NumerosDoPacote>(response);
+}
+
 export async function simularLoteAgendamentos(
     payload: SimularLotePayload,
 ): Promise<SimularLoteResultado> {

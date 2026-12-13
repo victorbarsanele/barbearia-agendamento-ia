@@ -1688,7 +1688,7 @@ describe('agendamento.repository integração concorrência', () => {
         ]);
     });
 
-    it('rejeita edição quando agendamento ocupa número afetado', async () => {
+    it('renumera agendamento que ocupa número afetado', async () => {
         const pacoteCliente = await criarPacoteComQuatroUsos();
         await agendamentoRepository.criarComNumeroNoPacote(
             {
@@ -1704,13 +1704,18 @@ describe('agendamento.repository integração concorrência', () => {
             entidades.servicoId,
         );
 
+        await agendamentoRepository.atualizarUsosAnteriores(
+            pacoteCliente.id,
+            entidades.servicoId,
+            1,
+        );
+
         await expect(
-            agendamentoRepository.atualizarUsosAnteriores(
-                pacoteCliente.id,
-                entidades.servicoId,
-                1,
-            ),
-        ).rejects.toMatchObject({ statusCode: 409 });
+            prisma.agendamento.findFirst({
+                where: { pacoteClienteId: pacoteCliente.id },
+                select: { numeroNoPacote: true },
+            }),
+        ).resolves.toEqual({ numeroNoPacote: 2 });
     });
 
     it('usa zero como default para linha existente sem usos anteriores', async () => {
