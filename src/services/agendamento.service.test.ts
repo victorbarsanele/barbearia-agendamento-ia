@@ -138,6 +138,8 @@ const servicoBase = {
     duracaoMinutos: 30,
     preco: null,
     permiteExtensaoFechamento: false,
+    ehAdicional: false,
+    aceitaAdicional: false,
 };
 
 const agendamentoAtual = {
@@ -846,6 +848,8 @@ describe('agendamento.service.criar', () => {
             ...servicoBase,
             duracaoMinutos: 60,
             permiteExtensaoFechamento: true,
+            ehAdicional: false,
+            aceitaAdicional: false,
         };
         vi.mocked(servicoRepository.buscarPorId).mockResolvedValue(
             servicoElegivel,
@@ -868,6 +872,8 @@ describe('agendamento.service.criar', () => {
             ...servicoBase,
             duracaoMinutos: 60,
             permiteExtensaoFechamento: true,
+            ehAdicional: false,
+            aceitaAdicional: false,
         };
         vi.mocked(servicoRepository.buscarPorId).mockResolvedValue(
             servicoElegivel,
@@ -890,6 +896,8 @@ describe('agendamento.service.criar', () => {
             ...servicoBase,
             duracaoMinutos: 60,
             permiteExtensaoFechamento: false,
+            ehAdicional: false,
+            aceitaAdicional: false,
         });
 
         await expect(
@@ -906,6 +914,8 @@ describe('agendamento.service.criar', () => {
             ...servicoBase,
             duracaoMinutos: 90,
             permiteExtensaoFechamento: true,
+            ehAdicional: false,
+            aceitaAdicional: false,
         });
 
         await expect(
@@ -922,6 +932,8 @@ describe('agendamento.service.criar', () => {
             ...servicoBase,
             duracaoMinutos: 60,
             permiteExtensaoFechamento: true,
+            ehAdicional: false,
+            aceitaAdicional: false,
         });
 
         await expect(
@@ -2696,6 +2708,56 @@ describe('agendamento.service vínculo automático WhatsApp', () => {
         ).toBeLessThan(
             vi.mocked(agendamentoRepository.criarNaTransacao).mock
                 .invocationCallOrder[0]!,
+        );
+    });
+
+    it('desconta o serviço principal do pacote quando há adicional', async () => {
+        vi.stubEnv('VINCULO_AUTOMATICO_WHATSAPP_ENABLED', 'true');
+        vi.mocked(servicoRepository.buscarPorId).mockImplementation(
+            async (id) =>
+                (id === 'sobrancelha'
+                    ? { ...servicoBase, id, ehAdicional: true }
+                    : { ...servicoBase, aceitaAdicional: true }) as never,
+        );
+        vi.mocked(
+            pacoteClienteRepository.buscarAtivoPorClienteId,
+        ).mockResolvedValue({
+            id: 'pacote-cliente-1',
+            servicos: [
+                {
+                    servicoId: servicoBase.id,
+                    quantidadeTotal: 3,
+                    quantidadeRestante: 2,
+                },
+            ],
+        } as never);
+        vi.mocked(
+            agendamentoRepository.reservarNumeroNoPacoteOportunistaNaTransacao,
+        ).mockResolvedValue(2);
+        vi.mocked(agendamentoRepository.criarNaTransacao).mockResolvedValue(
+            agendamentoAtual,
+        );
+
+        await agendamentoService.criarComResultado({
+            ...dadosGemini,
+            servicoAdicionalId: 'sobrancelha',
+        });
+
+        expect(
+            agendamentoRepository.reservarNumeroNoPacoteOportunistaNaTransacao,
+        ).toHaveBeenCalledWith(
+            expect.anything(),
+            'pacote-cliente-1',
+            servicoBase.id,
+        );
+        expect(agendamentoRepository.criarNaTransacao).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+                servicoId: servicoBase.id,
+                servicoAdicionalId: 'sobrancelha',
+                pacoteClienteId: 'pacote-cliente-1',
+                numeroNoPacote: 2,
+            }),
         );
     });
 
@@ -4612,5 +4674,107 @@ describe('agendamento.service.cancelar com aplicarParaLote', () => {
         expect(
             agendamentoRepository.listarSiblingsEditaveisDoLote,
         ).not.toHaveBeenCalled();
+    });
+});
+
+describe('agendamento.service com serviço adicional', () => {
+    const principal = {
+        ...servicoBase,
+        preco: new Prisma.Decimal(45),
+        aceitaAdicional: true,
+    };
+    const adicional = {
+        ...servicoBase,
+        id: 'sobrancelha',
+        nome: 'Sobrancelha',
+        duracaoMinutos: 15,
+        preco: new Prisma.Decimal(15),
+        ehAdicional: true,
+    };
+    const comAdicional = {
+        ...agendamentoAtual,
+        servico: principal,
+        servicoAdicionalId: adicional.id,
+        servicoAdicional: adicional,
+    };
+    const edicao = {
+        clienteId: clienteBase.id,
+        servicoId: principal.id,
+        dataHoraInicio: '2026-07-20T11:00:00-03:00',
+        status: StatusAgendamento.AGENDADO,
+        origem: 'PAINEL' as const,
+    };
+
+    beforeEach(() => {
+        vi.mocked(servicoRepository.buscarPorId).mockImplementation(
+            async (id) =>
+                (id === adicional.id ? adicional : principal) as never,
+        );
+        vi.mocked(agendamentoRepository.criar).mockResolvedValue(
+            comAdicional as never,
+        );
+    });
+
+    it('cria com a duração do principal e o preço somado', async () => {
+        await agendamentoService.criar({
+            clienteId: clienteBase.id,
+            servicoId: principal.id,
+            servicoAdicionalId: adicional.id,
+            dataHoraInicio: '2026-07-20T10:00:00-03:00',
+        });
+
+        const [dados] = vi.mocked(agendamentoRepository.criar).mock.lastCall!;
+        expect(dados.servicoId).toBe(principal.id);
+        expect(dados.servicoAdicionalId).toBe(adicional.id);
+        expect(dados.precoUnitario?.toFixed(2)).toBe('60.00');
+        expect(
+            dados.dataHoraFim.getTime() - dados.dataHoraInicio.getTime(),
+        ).toBe(30 * 60_000);
+    });
+
+    it('recusa adicional quando o principal não aceita', async () => {
+        vi.mocked(servicoRepository.buscarPorId).mockImplementation(
+            async (id) =>
+                (id === adicional.id ? adicional : servicoBase) as never,
+        );
+
+        await expect(
+            agendamentoService.criar({
+                clienteId: clienteBase.id,
+                servicoId: servicoBase.id,
+                servicoAdicionalId: adicional.id,
+                dataHoraInicio: '2026-07-20T10:00:00-03:00',
+            }),
+        ).rejects.toThrow('Este serviço não aceita adicional.');
+        expect(agendamentoRepository.criar).not.toHaveBeenCalled();
+    });
+
+    it('mantém o adicional quando a edição não o informa', async () => {
+        vi.mocked(agendamentoRepository.buscarPorId).mockResolvedValue(
+            comAdicional as never,
+        );
+
+        await agendamentoService.atualizar('agendamento-1', edicao);
+
+        const [, dados] = vi.mocked(agendamentoRepository.atualizar).mock
+            .lastCall!;
+        expect(dados).not.toHaveProperty('servicoAdicionalId');
+        expect(dados).not.toHaveProperty('precoUnitario');
+    });
+
+    it('remove o adicional com null e recalcula o preço', async () => {
+        vi.mocked(agendamentoRepository.buscarPorId).mockResolvedValue(
+            comAdicional as never,
+        );
+
+        await agendamentoService.atualizar('agendamento-1', {
+            ...edicao,
+            servicoAdicionalId: null,
+        });
+
+        const [, dados] = vi.mocked(agendamentoRepository.atualizar).mock
+            .lastCall!;
+        expect(dados.servicoAdicionalId).toBeNull();
+        expect(dados.precoUnitario?.toFixed(2)).toBe('45.00');
     });
 });

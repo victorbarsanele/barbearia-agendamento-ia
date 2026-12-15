@@ -1,3 +1,8 @@
+import {
+    adicionalDisponivel,
+    nomeDoAtendimento,
+    somarPrecos,
+} from '../utils/servicoAdicional';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Clock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -172,6 +177,7 @@ export function NovoAgendamentoPage() {
 
     const [servicos, setServicos] = useState<Servico[]>([]);
     const [servicoId, setServicoId] = useState('');
+    const [comAdicional, setComAdicional] = useState(false);
 
     const [resultadoConsultaPacoteAtivo, setResultadoConsultaPacoteAtivo] =
         useState<ResultadoConsultaPacoteAtivo | null>(null);
@@ -514,6 +520,8 @@ export function NovoAgendamentoPage() {
     const servicoSelecionado = servicosDisponiveis.find(
         (servico) => servico.id === servicoId,
     );
+    const adicional = adicionalDisponivel(servicos, servicoId);
+    const adicionalMarcado = comAdicional ? adicional : null;
     const podeEnviar = useMemo(() => {
         return (
             !!clienteSelecionado?.id &&
@@ -785,6 +793,9 @@ export function NovoAgendamentoPage() {
             const payloadBase: CriarAgendamentoBasePayload = {
                 clienteId: clienteSelecionado.id,
                 servicoId,
+                ...(adicionalMarcado
+                    ? { servicoAdicionalId: adicionalMarcado.id }
+                    : {}),
                 dataHoraInicio: toIsoWithBrasiliaOffset(data, hora),
                 ...(retroativo ? { registroRetroativo: true } : {}),
             };
@@ -1201,6 +1212,20 @@ export function NovoAgendamentoPage() {
                                 })}
                             </div>
                         )}
+                        {adicional && (
+                            <div className="mt-3">
+                                <Checkbox
+                                    checked={comAdicional}
+                                    onChange={(marcado) => {
+                                        setOverridePendente(null);
+                                        setComAdicional(marcado);
+                                    }}
+                                >
+                                    Com {adicional.nome} (
+                                    {formatarPreco(adicional.preco)})
+                                </Checkbox>
+                            </div>
+                        )}
                         {usarPacoteAtivo && pacoteAtivoDoCliente && (
                             <p
                                 className={`mt-2 text-sm ${
@@ -1267,7 +1292,12 @@ export function NovoAgendamentoPage() {
                                             Serviço
                                         </dt>
                                         <dd className="break-words text-right text-sm font-medium text-[var(--color-text-primary)]">
-                                            {servicoSelecionado.nome} ·{' '}
+                                            {nomeDoAtendimento({
+                                                servico: servicoSelecionado,
+                                                servicoAdicional:
+                                                    adicionalMarcado,
+                                            })}{' '}
+                                            ·{' '}
                                             {servicoSelecionado.duracaoMinutos}{' '}
                                             min
                                         </dd>
@@ -1286,7 +1316,10 @@ export function NovoAgendamentoPage() {
                                                 : usarPacoteAtivo
                                                   ? 'Pacote ativo'
                                                   : formatarPreco(
-                                                        servicoSelecionado.preco,
+                                                        somarPrecos(
+                                                            servicoSelecionado.preco,
+                                                            adicionalMarcado,
+                                                        ),
                                                     )}
                                         </dd>
                                     </div>
@@ -1344,7 +1377,7 @@ export function NovoAgendamentoPage() {
                     hora
                         ? [
                               `Data e horário: ${formatarDataHoraCompleta(data, hora)}`,
-                              `Serviço: ${servicoSelecionado.nome}`,
+                              `Serviço: ${nomeDoAtendimento({ servico: servicoSelecionado, servicoAdicional: adicionalMarcado })}`,
                               `Cliente: ${clienteSelecionado.nome}`,
                               ...(retroativoPendente.pacoteSeraConcluido
                                   ? [

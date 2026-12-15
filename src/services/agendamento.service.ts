@@ -36,6 +36,11 @@ import { measureConfirmationPhase } from '../utils/confirmation-timing';
 import { TIME_ZONE as HORARIO_TIME_ZONE } from './horario-funcionamento.service';
 import { estaDentroDoHorarioDeAlmoco } from './horario-funcionamento';
 import * as horarioFuncionamentoService from './horario-funcionamento.service';
+import {
+    nomeDoAtendimento,
+    somarPrecos,
+    validarAdicional,
+} from '../utils/servico-adicional';
 
 export const TIME_ZONE = HORARIO_TIME_ZONE;
 
@@ -99,6 +104,7 @@ export function origemParaPersistencia(
 interface CriarAgendamentoBaseData {
     clienteId: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     pacoteId?: string;
     pacoteClienteId?: string;
     dataHoraInicio: string;
@@ -158,6 +164,8 @@ function montarDataHoraInicio(slot: SlotLote): string {
 interface AtualizarAgendamentoData {
     clienteId: string;
     servicoId: string;
+    /** Ausente mantém o adicional atual; null remove. */
+    servicoAdicionalId?: string | null;
     pacoteId?: string;
     dataHoraInicio: string;
     status: StatusAgendamento;
@@ -457,6 +465,54 @@ async function carregarDependencias(clienteId: string, servicoId: string) {
     }
 
     return { cliente, servico };
+}
+
+async function carregarAdicional(
+    principal: { aceitaAdicional?: boolean },
+    adicionalId: string | null | undefined,
+) {
+    if (!adicionalId) return null;
+    const adicional = await servicoRepository.buscarPorId(adicionalId);
+    if (!adicional) {
+        throw new AppError('Serviço adicional não encontrado.', 404);
+    }
+    validarAdicional(principal, adicional);
+    return adicional;
+}
+
+/**
+ * Adicional de um agendamento em edição. Mantido sem pedido explícito, ele é
+ * removido se o novo serviço principal não o aceitar.
+ */
+async function resolverAdicionalNaEdicao(
+    agendamentoExistente: agendamentoRepository.AgendamentoComRelacoes,
+    data: AtualizarAgendamentoData,
+    principal: { aceitaAdicional?: boolean; preco: Prisma.Decimal | null },
+    servicoMudou: boolean,
+) {
+    const atualId = agendamentoExistente.servicoAdicionalId ?? null;
+    let novoId =
+        data.servicoAdicionalId === undefined
+            ? atualId
+            : data.servicoAdicionalId;
+    if (
+        data.servicoAdicionalId === undefined &&
+        servicoMudou &&
+        !principal.aceitaAdicional
+    ) {
+        novoId = null;
+    }
+    const adicionalMudou = novoId !== atualId;
+    if (!servicoMudou && !adicionalMudou) return { dados: {}, adicionalMudou };
+
+    const adicional = await carregarAdicional(principal, novoId);
+    return {
+        adicionalMudou,
+        dados: {
+            precoUnitario: somarPrecos(principal.preco, adicional),
+            ...(adicionalMudou ? { servicoAdicionalId: novoId } : {}),
+        },
+    };
 }
 
 function rejeitarConflitoEncontrado(
@@ -1093,6 +1149,10 @@ async function criarComResultadoInterno(
             data.servicoId,
         );
         await validarPacoteCliente(data.pacoteClienteId, data.servicoId);
+        const adicional = await carregarAdicional(
+            servico,
+            data.servicoAdicionalId,
+        );
         const permitirEncaixe =
             data.origem === 'PAINEL' &&
             'permitirEncaixe' in data &&
@@ -1114,7 +1174,8 @@ async function criarComResultadoInterno(
             clienteId: data.clienteId,
             servicoId: data.servicoId,
             origem: origemParaPersistencia(data.origem ?? 'PAINEL'),
-            precoUnitario: servico.preco,
+            precoUnitario: somarPrecos(servico.preco, adicional),
+            ...(adicional ? { servicoAdicionalId: adicional.id } : {}),
             pacoteClienteId: data.pacoteClienteId ?? null,
             dataHoraInicio,
             dataHoraFim,
@@ -1849,12 +1910,18 @@ export async function atualizar(id: string, data: AtualizarAgendamentoData) {
             );
         }
 
+        const edicaoAdicional = await resolverAdicionalNaEdicao(
+            agendamentoExistente,
+            data,
+            servico,
+            servicoMudou,
+        );
         const dados: Parameters<
             typeof agendamentoRepository.atualizarNaTransacao
         >[2] = {
             clienteId: data.clienteId,
             servicoId: data.servicoId,
-            ...(servicoMudou ? { precoUnitario: servico.preco } : {}),
+            ...edicaoAdicional.dados,
             dataHoraInicio,
             dataHoraFim,
             status: data.status,
@@ -1890,12 +1957,20 @@ export async function atualizar(id: string, data: AtualizarAgendamentoData) {
 
         await enfileirarSemFalhar([agendamentoAtualizado.id]);
 
-        if ((dataHoraMudou || servicoMudou) && data.notificarCliente === true) {
+        if (
+            (dataHoraMudou ||
+                servicoMudou ||
+                edicaoAdicional.adicionalMudou) &&
+            data.notificarCliente === true
+        ) {
             try {
                 await enviarMensagemRemarcacao(
                     agendamentoAtualizado.cliente.telefone,
                     agendamentoAtualizado.cliente.nome,
-                    agendamentoAtualizado.servico.nome,
+                    nomeDoAtendimento(
+                        agendamentoAtualizado.servico,
+                        agendamentoAtualizado.servicoAdicional,
+                    ),
                     agendamentoAtualizado.dataHoraInicio,
                 );
             } catch (error) {
@@ -1982,12 +2057,18 @@ async function atualizarComPacoteDoCatalogo(
         dataHoraFim.setTime(horarioValidado.dataHoraFim.getTime());
     }
 
+    const edicaoAdicional = await resolverAdicionalNaEdicao(
+        agendamentoExistente,
+        data,
+        servico,
+        servicoMudou,
+    );
     const dados: Parameters<
         typeof agendamentoRepository.atualizarNaTransacao
     >[2] = {
         clienteId: data.clienteId,
         servicoId: data.servicoId,
-        ...(servicoMudou ? { precoUnitario: servico.preco } : {}),
+        ...edicaoAdicional.dados,
         dataHoraInicio,
         dataHoraFim,
         status: data.status,
@@ -2049,12 +2130,18 @@ async function atualizarComPacoteDoCatalogo(
     await enfileirarSemFalhar([atualizado.id]);
     notificarSnapshotAutoConclusao(atualizado, StatusPacoteCliente.ATIVO);
 
-    if ((dataHoraMudou || servicoMudou) && data.notificarCliente === true) {
+    if (
+        (dataHoraMudou || servicoMudou || edicaoAdicional.adicionalMudou) &&
+        data.notificarCliente === true
+    ) {
         try {
             await enviarMensagemRemarcacao(
                 atualizado.cliente.telefone,
                 atualizado.cliente.nome,
-                atualizado.servico.nome,
+                nomeDoAtendimento(
+                    atualizado.servico,
+                    atualizado.servicoAdicional,
+                ),
                 atualizado.dataHoraInicio,
             );
         } catch {
@@ -2105,7 +2192,10 @@ export async function cancelar(
                 await enviarMensagemCancelamento(
                     agendamentoCancelado.cliente.telefone,
                     agendamentoCancelado.cliente.nome,
-                    agendamentoCancelado.servico.nome,
+                    nomeDoAtendimento(
+                        agendamentoCancelado.servico,
+                        agendamentoCancelado.servicoAdicional,
+                    ),
                     agendamentoCancelado.dataHoraInicio,
                 );
             } catch (error) {

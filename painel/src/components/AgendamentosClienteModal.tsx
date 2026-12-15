@@ -1,3 +1,4 @@
+import { nomeDoAtendimento } from '../utils/servicoAdicional';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Cliente } from '../services/clientes.service';
@@ -212,7 +213,7 @@ export function AgendamentosClienteModal({
                                             )}
                                         </p>
                                         <p className="text-sm text-[var(--color-text-secondary)]">
-                                            {agendamento.servico.nome}
+                                            {nomeDoAtendimento(agendamento)}
                                         </p>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1.5">

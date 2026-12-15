@@ -117,6 +117,17 @@ export function PacoteServicosEditor({
                 );
             })}
 
+            {linhas.some(
+                (linha) =>
+                    servicos.find((servico) => servico.id === linha.servicoId)
+                        ?.ehAdicional,
+            ) && (
+                <p className="text-xs text-[var(--color-text-secondary)]">
+                    Serviço adicional marcado junto de outro serviço não
+                    desconta deste saldo.
+                </p>
+            )}
+
             <Button
                 type="button"
                 variant="ghost"

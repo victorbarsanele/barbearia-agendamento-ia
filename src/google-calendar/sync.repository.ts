@@ -188,14 +188,14 @@ export async function listarPendentes(): Promise<ItemPendenteSincronizacao[]> {
 export async function buscarAgendamento(agendamentoId: string) {
     return prisma.agendamento.findUnique({
         where: { id: agendamentoId },
-        include: { cliente: true, servico: true },
+        include: { cliente: true, servico: true, servicoAdicional: true },
     });
 }
 
 export async function listarAgendamentosDesde(data: Date) {
     return prisma.agendamento.findMany({
         where: { dataHoraInicio: { gte: data } },
-        include: { cliente: true, servico: true },
+        include: { cliente: true, servico: true, servicoAdicional: true },
     });
 }
 
@@ -215,7 +215,10 @@ export async function listarIdsFuturosPorServico(
     agora = new Date(),
 ): Promise<string[]> {
     const itens = await prisma.agendamento.findMany({
-        where: { servicoId, dataHoraInicio: { gte: agora } },
+        where: {
+            OR: [{ servicoId }, { servicoAdicionalId: servicoId }],
+            dataHoraInicio: { gte: agora },
+        },
         select: { id: true },
     });
     return itens.map(({ id }) => id);

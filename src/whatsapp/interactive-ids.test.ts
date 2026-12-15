@@ -10,7 +10,13 @@ describe('interactive action IDs', () => {
         [{ type: 'menu', action: 'meus' }, 'menu:meus'],
         [{ type: 'menu', action: 'humano' }, 'menu:humano'],
         [{ type: 'menu', action: 'outro' }, 'menu:outro'],
+        [{ type: 'menu', action: 'sobrancelha' }, 'menu:sobrancelha'],
         [{ type: 'service', serviceId: 'c123abc' }, 'svc:c123abc'],
+        [{ type: 'service', serviceId: 'c1.c2' }, 'svc:c1.c2'],
+        [
+            { type: 'slot', serviceId: 'c1.c2', dateTime: '202612031430' },
+            'hor:c1.c2:202612031430',
+        ],
         [
             { type: 'day', serviceId: 'c123abc', date: '20261203' },
             'dia:c123abc:20261203',

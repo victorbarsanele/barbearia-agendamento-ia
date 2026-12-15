@@ -95,6 +95,8 @@ const servicoBase = {
     duracaoMinutos: 30,
     preco: null,
     permiteExtensaoFechamento: false,
+    ehAdicional: false,
+    aceitaAdicional: false,
 };
 
 function criarConfiguracoesHorario(
@@ -506,6 +508,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 60,
                 preco: null,
                 permiteExtensaoFechamento: true,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
         ]);
         vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([]);
@@ -545,6 +549,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 60,
                 preco: null,
                 permiteExtensaoFechamento: true,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
         ]);
         vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([]);
@@ -1182,6 +1188,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 30,
                 preco: null,
                 permiteExtensaoFechamento: false,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
             {
                 id: 'corte-e-barba-id-real',
@@ -1189,6 +1197,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 60,
                 preco: null,
                 permiteExtensaoFechamento: true,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
             {
                 id: 'barba-id-real',
@@ -1196,6 +1206,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 30,
                 preco: null,
                 permiteExtensaoFechamento: false,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
         ]);
 
@@ -1244,6 +1256,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 30,
                 preco: null,
                 permiteExtensaoFechamento: false,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
             {
                 id: 'corte-e-barba-id-real',
@@ -1251,6 +1265,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 60,
                 preco: null,
                 permiteExtensaoFechamento: true,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
             {
                 id: 'barba-id-real',
@@ -1258,6 +1274,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 30,
                 preco: null,
                 permiteExtensaoFechamento: false,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
         ]);
 
@@ -1537,6 +1555,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 30,
                 preco: null,
                 permiteExtensaoFechamento: false,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
             {
                 id: 'servico-2',
@@ -1544,6 +1564,8 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 duracaoMinutos: 60,
                 preco: null,
                 permiteExtensaoFechamento: true,
+                ehAdicional: false,
+                aceitaAdicional: false,
             },
         ]);
 

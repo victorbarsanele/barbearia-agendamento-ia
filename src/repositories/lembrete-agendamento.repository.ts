@@ -72,6 +72,7 @@ const selectAgendamento = {
     dataHoraInicio: true,
     cliente: { select: { nome: true, telefone: true } },
     servico: { select: { nome: true } },
+    servicoAdicional: { select: { nome: true } },
 } satisfies Prisma.AgendamentoSelect;
 
 const STATUS_ATIVO: StatusAgendamento[] = [

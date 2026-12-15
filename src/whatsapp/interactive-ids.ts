@@ -1,4 +1,9 @@
-export type InteractiveMenuAction = 'agendar' | 'meus' | 'humano' | 'outro';
+export type InteractiveMenuAction =
+    | 'agendar'
+    | 'meus'
+    | 'humano'
+    | 'outro'
+    | 'sobrancelha';
 
 export type DecodedInteractiveAction =
     | { type: 'menu'; action: InteractiveMenuAction }
@@ -23,16 +28,28 @@ export type DecodedInteractiveAction =
       };
 
 const MAX_INTERACTIVE_ID_LENGTH = 200;
-const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+/** "<principal>" ou "<principal>.<adicional>". */
+const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/u;
 const MENU_ACTIONS = new Set<InteractiveMenuAction>([
     'agendar',
     'meus',
     'humano',
     'outro',
+    'sobrancelha',
 ]);
 const PERIOD_CODES = new Set(['m', 't', 'n']);
 const MORE_PERIOD_CODES = new Set(['m', 't', 'n', 'a']);
 const MAX_INTERACTIVE_OFFSET = 47;
+
+export function separarSelecao(selecao: string): {
+    servicoId: string;
+    servicoAdicionalId?: string;
+} {
+    const [servicoId, servicoAdicionalId] = selecao.split('.');
+    return servicoAdicionalId
+        ? { servicoId, servicoAdicionalId }
+        : { servicoId };
+}
 
 function validServiceId(value: string): boolean {
     return (

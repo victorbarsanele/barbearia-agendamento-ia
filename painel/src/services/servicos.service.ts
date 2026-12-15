@@ -6,6 +6,8 @@ export interface Servico {
     duracaoMinutos: number;
     preco: string | null;
     permiteExtensaoFechamento: boolean;
+    ehAdicional?: boolean;
+    aceitaAdicional?: boolean;
 }
 
 export interface ServicoPayload {
@@ -13,6 +15,8 @@ export interface ServicoPayload {
     duracaoMinutos: number;
     preco?: number | null;
     permiteExtensaoFechamento: boolean;
+    ehAdicional?: boolean;
+    aceitaAdicional?: boolean;
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {

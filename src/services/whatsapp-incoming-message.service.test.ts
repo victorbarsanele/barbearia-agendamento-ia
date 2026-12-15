@@ -1316,6 +1316,100 @@ describe('processarMensagemRecebida', () => {
         ).toBe(true);
     });
 
+    describe('serviço adicional no menu', () => {
+        const idAdicional = 'cadicional';
+
+        function mockCatalogo(principais: number, comAdicional = true): void {
+            vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+            const servicos = Array.from({ length: principais }, (_, index) =>
+                criarServico({
+                    id: `c${index}`,
+                    nome: `Serviço ${index}`,
+                    aceitaAdicional: index < 2,
+                }),
+            );
+            if (comAdicional) {
+                servicos.push(
+                    criarServico({
+                        id: idAdicional,
+                        nome: 'Sobrancelha',
+                        duracaoMinutos: 15,
+                        preco: 15,
+                        ehAdicional: true,
+                    }),
+                );
+            }
+            interactiveMocks.listarServicos.mockResolvedValue(
+                servicos as never,
+            );
+        }
+
+        async function linhas(
+            replyId: string,
+        ): Promise<Array<{ id: string; title: string; description: string }>> {
+            await processarMensagemRecebida(criarReplyInterativo(replyId));
+            const [, menu] = interactiveMocks.send.mock.calls[0]!;
+            return menu.rows;
+        }
+
+        it('acrescenta a linha do adicional à lista principal', async () => {
+            mockCatalogo(3);
+
+            const rows = await linhas('menu:agendar');
+
+            expect(rows.map((row) => row.title)).toEqual([
+                'Serviço 0',
+                'Serviço 1',
+                'Serviço 2',
+                'Sobrancelha',
+                'Com sobrancelha',
+            ]);
+        });
+
+        it('lista os principais que aceitam, com preço somado', async () => {
+            mockCatalogo(3);
+
+            const rows = await linhas('menu:sobrancelha');
+
+            expect(rows).toEqual([
+                {
+                    id: `svc:c0.${idAdicional}`,
+                    title: 'Serviço 0',
+                    description: 'R$ 60,00 · 30 min',
+                },
+                {
+                    id: `svc:c1.${idAdicional}`,
+                    title: 'Serviço 1',
+                    description: 'R$ 60,00 · 30 min',
+                },
+            ]);
+        });
+
+        it('sem adicional cadastrado, mostra a lista comum', async () => {
+            mockCatalogo(3, false);
+
+            const rows = await linhas('menu:sobrancelha');
+
+            expect(rows.map((row) => row.title)).toEqual([
+                'Serviço 0',
+                'Serviço 1',
+                'Serviço 2',
+            ]);
+        });
+
+        it('mantém "Outro serviço" quando a lista não cabe', async () => {
+            mockCatalogo(10);
+
+            const rows = await linhas('menu:agendar');
+
+            expect(rows).toHaveLength(10);
+            expect(rows.slice(8).map((row) => row.title)).toEqual([
+                'Com sobrancelha',
+                'Outro serviço',
+            ]);
+        });
+    });
+
     it.each(['ESCALADO', 'HUMANO_ATIVO'] as const)(
         'silences interactive replies in %s without counting or replying',
         async (estado) => {

@@ -7,6 +7,7 @@ import { enviarLembreteAgendamento } from '../services/lembrete-agendamento.serv
 interface CriarAgendamentoBody {
     clienteId: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     pacoteId?: string;
     pacoteClienteId?: string;
     dataHoraInicio: string;
@@ -18,6 +19,7 @@ interface CriarAgendamentoBody {
 interface AtualizarAgendamentoBody {
     clienteId: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     pacoteId?: string;
     dataHoraInicio: string;
     status: StatusAgendamento;
@@ -108,6 +110,9 @@ export async function criar(
         const agendamento = await agendamentoService.criar({
             clienteId: request.body.clienteId,
             servicoId: request.body.servicoId,
+            ...(request.body.servicoAdicionalId !== undefined
+                ? { servicoAdicionalId: request.body.servicoAdicionalId }
+                : {}),
             pacoteId: request.body.pacoteId,
             pacoteClienteId: request.body.pacoteClienteId,
             dataHoraInicio: request.body.dataHoraInicio,
