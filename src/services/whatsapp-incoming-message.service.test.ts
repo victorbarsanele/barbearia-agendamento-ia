@@ -2983,3 +2983,137 @@ describe('interactive flow state', () => {
         });
     });
 });
+
+describe('menu de serviços no lugar da pergunta do Gemini', () => {
+    const serviceId = 'c123456789012345678901234';
+
+    function simularMenuSolicitado(data: string | null) {
+        vi.mocked(processarMensagemWhatsapp).mockResolvedValue({
+            menuServicos: { data },
+        });
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-15T15:00:00-03:00'));
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        interactiveMocks.listarServicos.mockResolvedValue([
+            criarServico(),
+        ] as never);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('envia a lista de serviços citando hoje e vai direto aos horários do dia ao clicar', async () => {
+        simularMenuSolicitado('2026-12-15');
+
+        await processarMensagemRecebida(criarMensagem('Tem vaga hj'));
+
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                type: 'list',
+                body: 'Para ver os horários de hoje, escolha o serviço:',
+            }),
+        );
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`svc:${serviceId}`),
+        );
+
+        expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledWith(
+            serviceId,
+            '2026-12-15',
+        );
+        expect(calcularDiasDisponiveisInterativos).not.toHaveBeenCalled();
+    });
+
+    it('cita dd/MM quando a data pedida não é hoje', async () => {
+        simularMenuSolicitado('2026-12-18');
+
+        await processarMensagemRecebida(criarMensagem('tem vaga sexta?'));
+
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                body: 'Para ver os horários de 18/12, escolha o serviço:',
+            }),
+        );
+    });
+
+    it.each([
+        ['sem data', null],
+        ['data passada', '2026-12-14'],
+        ['data malformada', 'semana que vem'],
+    ])(
+        '%s: envia a lista sem data e o clique segue para a lista de dias',
+        async (_nome, data) => {
+            simularMenuSolicitado(data);
+
+            await processarMensagemRecebida(criarMensagem('tem vaga?'));
+
+            expect(interactiveMocks.send).toHaveBeenCalledWith(
+                phone,
+                expect.objectContaining({
+                    body: 'Para ver os horários, escolha o serviço:',
+                }),
+            );
+
+            await processarMensagemRecebida(
+                criarReplyInterativo(`svc:${serviceId}`),
+            );
+
+            expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
+            expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledOnce();
+        },
+    );
+
+    it('consome a data no primeiro clique: o segundo svc: abre a lista de dias', async () => {
+        simularMenuSolicitado('2026-12-15');
+        await processarMensagemRecebida(criarMensagem('Tem vaga hj'));
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`svc:${serviceId}`),
+        );
+        await processarMensagemRecebida(
+            criarReplyInterativo(`svc:${serviceId}`),
+        );
+
+        expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledOnce();
+        expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledOnce();
+    });
+
+    it('a data pendente expira junto com o estado do fluxo', async () => {
+        simularMenuSolicitado('2026-12-15');
+        await processarMensagemRecebida(criarMensagem('Tem vaga hj'));
+
+        vi.setSystemTime(new Date('2026-12-15T15:31:00-03:00'));
+        await processarMensagemRecebida(
+            criarReplyInterativo(`svc:${serviceId}`),
+        );
+
+        expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
+        expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledOnce();
+    });
+
+    it('um menu enviado depois sem data apaga a data pendente anterior', async () => {
+        simularMenuSolicitado('2026-12-15');
+        await processarMensagemRecebida(criarMensagem('Tem vaga hj'));
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:agendar'));
+        await processarMensagemRecebida(
+            criarReplyInterativo(`svc:${serviceId}`),
+        );
+
+        expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
+        expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledOnce();
+    });
+
+    it('sem sinal do Gemini nada é enviado pelo serviço de entrada', async () => {
+        await processarMensagemRecebida(criarMensagem('qual o valor da barba?'));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+});

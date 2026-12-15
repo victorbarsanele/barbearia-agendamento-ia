@@ -70,6 +70,10 @@ import {
     sendWhatsAppText,
 } from '../whatsapp/whatsapp-outbound.service';
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
+import {
+    interactiveAtivoPara,
+    isInteractiveServiceMenuOnMissingEnabled,
+} from '../whatsapp/config';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
 import { consumirContextoRemarcacao } from './lembrete-agendamento.service';
 import {
@@ -351,6 +355,16 @@ type ResultadoTurnoGemini = {
     escalonado: boolean;
     confirmacaoBemSucedida?: boolean;
     resumoEnviado?: { mensagemCriacaoId: string };
+    menuServicos?: MenuServicosSolicitado;
+};
+
+/**
+ * Sinal para o serviço de entrada enviar a lista de serviços. `data` é a data
+ * (YYYY-MM-DD) que o Gemini tentou consultar, ainda sem validação.
+ */
+export type MenuServicosSolicitado = { data: string | null };
+export type ResultadoProcessamentoMensagem = {
+    menuServicos?: MenuServicosSolicitado;
 };
 
 let resumoEnviadoStore: ResumoEnviadoStorePort = {
@@ -4696,6 +4710,29 @@ async function manifestarInteresseEmPacoteTool(
     return { sucesso: true };
 }
 
+/**
+ * A consulta de horários sem serviço seria respondida pelo Gemini com uma
+ * pergunta em texto. Com o fluxo interativo ativo e a flag ligada, o backend
+ * envia a lista de serviços no lugar.
+ */
+function deveEnviarMenuServicosNoLugarDaPergunta(
+    call: FunctionCall,
+    phone: string,
+): boolean {
+    if (
+        call.name !== 'buscarHorariosDisponiveis' ||
+        !isInteractiveServiceMenuOnMissingEnabled()
+    ) {
+        return false;
+    }
+    const servicoId = (call.args as { servicoId?: unknown } | undefined)
+        ?.servicoId;
+    if (typeof servicoId === 'string' && servicoId.trim() !== '') {
+        return false;
+    }
+    return interactiveAtivoPara(phone).ativo;
+}
+
 async function executeToolCall(
     call: FunctionCall,
     phone: string,
@@ -4847,6 +4884,7 @@ async function runGeminiFunctionCalling(
     let finalText = '';
     let usouTool = false;
     let escalonado = false;
+    let menuServicos: MenuServicosSolicitado | undefined;
     let confirmacaoBemSucedida = false;
     let iteracoes = 0;
     let datasCitadasResolvidas: DataCitadaResolvida[] = [];
@@ -4993,6 +5031,17 @@ async function runGeminiFunctionCalling(
                 if (call.name) {
                     toolsChamadas.push(call.name);
                 }
+                if (
+                    !rascunhoPendenteNoInicio &&
+                    deveEnviarMenuServicosNoLugarDaPergunta(call, phone)
+                ) {
+                    const data = (call.args as { data?: unknown } | undefined)
+                        ?.data;
+                    menuServicos = {
+                        data: typeof data === 'string' ? data : null,
+                    };
+                    break;
+                }
                 const toolResponse = await executeToolCall(
                     call,
                     phone,
@@ -5061,9 +5110,19 @@ async function runGeminiFunctionCalling(
                 }
             }
 
-            if (escalonado) {
+            if (escalonado || menuServicos) {
                 break;
             }
+        }
+
+        if (menuServicos) {
+            return {
+                text: '',
+                usouTool,
+                escalonado: false,
+                confirmacaoBemSucedida,
+                menuServicos,
+            };
         }
 
         if (escalonado) {
@@ -5128,13 +5187,34 @@ async function runGeminiFunctionCalling(
     }
 }
 
+/**
+ * O envio da lista é do serviço de entrada. Aqui só registra no histórico que
+ * a lista foi oferecida, para o Gemini não repetir a pergunta no próximo turno.
+ */
+function registrarMenuServicosEnviado(
+    remoteJid: string,
+    phone: string,
+    texto: string,
+    menuServicos: MenuServicosSolicitado,
+): ResultadoProcessamentoMensagem {
+    confusionStreak.delete(phone);
+    noProgressStreak.delete(phone);
+    addToHistory(remoteJid, 'user', texto);
+    addToHistory(
+        remoteJid,
+        'model',
+        'Enviei a lista de serviços para o cliente escolher.',
+    );
+    return { menuServicos };
+}
+
 export async function processarMensagemWhatsapp(
     remoteJid: string,
     texto: string,
     messageId: string | null = null,
     usageContext?: GeminiUsageContext,
     servicoIdHandoff?: string,
-): Promise<void> {
+): Promise<ResultadoProcessamentoMensagem | void> {
     const totalStartedAt = startConfirmationTiming();
     const preAtalhoStartedAt = startConfirmationTiming();
     try {
@@ -5341,6 +5421,14 @@ export async function processarMensagemWhatsapp(
                 horizonteTurno,
                 contextoUso,
             );
+            if (resultado.menuServicos) {
+                return registrarMenuServicosEnviado(
+                    remoteJid,
+                    phone,
+                    texto,
+                    resultado.menuServicos,
+                );
+            }
             await responderMensagemGemini(remoteJid, phone, texto, resultado);
             return;
         }
@@ -5363,6 +5451,14 @@ export async function processarMensagemWhatsapp(
             horizonteTurno,
             contextoUso,
         );
+        if (resultado.menuServicos) {
+            return registrarMenuServicosEnviado(
+                remoteJid,
+                phone,
+                texto,
+                resultado.menuServicos,
+            );
+        }
         await responderMensagemGemini(remoteJid, phone, texto, resultado);
     } catch (error) {
         if (error instanceof GeminiRateLimitError) {

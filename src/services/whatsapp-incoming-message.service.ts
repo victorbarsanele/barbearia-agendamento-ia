@@ -94,7 +94,10 @@ import {
 } from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
 import { normalizarSemAcentos } from '../utils/nome-cliente';
-import { getInteractiveFlowStateStore } from './interactive-flow-state.store';
+import {
+    getInteractiveFlowStateStore,
+    ttlConfigurado,
+} from './interactive-flow-state.store';
 import type { GeminiUsageContext } from './gemini-usage';
 
 const MAX_MESSAGE_LENGTH = 500;
@@ -118,6 +121,12 @@ const NO_SERVICES_TEXT =
 const SERVICE_NOT_AVAILABLE_TEXT =
     'Esse serviço não está mais disponível. Escolha outro serviço:';
 const INTERACTIVE_MENU_SENT_AT = new Map<string, number>();
+// Data que o cliente pediu antes de escolher o serviço ("tem vaga hoje?").
+// Em memória, como o restante do estado interativo; expira com o mesmo TTL.
+const INTERACTIVE_DATA_PENDENTE = new Map<
+    string,
+    { data: string; em: number }
+>();
 type InteractivePeriod = 'm' | 't' | 'n';
 type InteractivePagePeriod = InteractivePeriod | 'a';
 type HorariosDiaInterativo = Awaited<
@@ -379,6 +388,7 @@ async function enviarListaServicos(
     aviso?: string,
 ): Promise<void> {
     getInteractiveFlowStateStore().clear(phone);
+    INTERACTIVE_DATA_PENDENTE.delete(phone);
     const servicos = await servicoRepository.listarTodos();
     if (servicos.length === 0) {
         await sendWhatsAppText(phone, aviso ?? NO_SERVICES_TEXT);
@@ -409,6 +419,50 @@ async function enviarListaServicos(
         servicos,
         linhasExtras,
     );
+}
+
+function consumirDataPendente(phone: string): string | null {
+    const pendente = INTERACTIVE_DATA_PENDENTE.get(phone);
+    INTERACTIVE_DATA_PENDENTE.delete(phone);
+    if (!pendente || Date.now() - pendente.em >= ttlConfigurado()) {
+        return null;
+    }
+    return pendente.data;
+}
+
+/**
+ * Envia a lista de serviços no lugar da pergunta do Gemini ("qual serviço?")
+ * e, se a data pedida for válida, guarda-a para o clique ir direto aos
+ * horários daquele dia. Data inválida ou passada: lista sem data.
+ */
+async function enviarListaServicosParaConsulta(
+    phone: string,
+    data: string | null,
+): Promise<void> {
+    const hoje = chaveDataEmBrasilia(new Date());
+    const dataValida =
+        data !== null && /^\d{4}-\d{2}-\d{2}$/.test(data) && data >= hoje
+            ? data
+            : null;
+    const quando =
+        dataValida === null
+            ? null
+            : dataValida === hoje
+              ? 'hoje'
+              : dataValida.split('-').reverse().slice(0, 2).join('/');
+    await enviarListaServicos(
+        phone,
+        quando === null
+            ? 'Para ver os horários, escolha o serviço:'
+            : `Para ver os horários de ${quando}, escolha o serviço:`,
+    );
+    // Depois do envio: enviarListaServicos apaga qualquer data pendente anterior.
+    if (dataValida !== null) {
+        INTERACTIVE_DATA_PENDENTE.set(phone, {
+            data: dataValida,
+            em: Date.now(),
+        });
+    }
 }
 
 function separarOpcoesComAdicional(servicos: ServicoDaLista[]) {
@@ -466,6 +520,15 @@ async function processarAcaoInterativa(
     usageContext: GeminiUsageContext,
 ): Promise<void> {
     if (action.type === 'service') {
+        const dataPendente = consumirDataPendente(phone);
+        if (dataPendente) {
+            const disponibilidade = await calcularHorariosDiaInterativo(
+                action.serviceId,
+                dataPendente,
+            );
+            await mostrarHorariosDia(phone, disponibilidade);
+            return;
+        }
         await atualizarListaDias(phone, action.serviceId);
         return;
     }
@@ -1468,7 +1531,18 @@ async function processarTextoDeCliente(
         );
         return;
     }
-    await processarMensagemWhatsapp(phone, text, messageId, usageContext);
+    const resultado = await processarMensagemWhatsapp(
+        phone,
+        text,
+        messageId,
+        usageContext,
+    );
+    if (resultado?.menuServicos) {
+        await enviarListaServicosParaConsulta(
+            phone,
+            resultado.menuServicos.data,
+        );
+    }
 }
 
 function normalizarTextoAtalho(text: string): string {
