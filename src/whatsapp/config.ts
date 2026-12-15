@@ -24,6 +24,31 @@ export function isInteractiveServiceMenuOnMissingEnabled(): boolean {
     );
 }
 
+/**
+ * Restringe a funcionalidade acima por telefone. Vazia: vale para todos.
+ * Preenchida sem nenhuma entrada válida: ninguém (falha fechada, sem derrubar o boot).
+ */
+export function isInteractiveServiceMenuOnMissingAtivoPara(
+    telefone: string,
+): boolean {
+    if (!isInteractiveServiceMenuOnMissingEnabled()) {
+        return false;
+    }
+    const configured =
+        process.env.WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST;
+    if (configured === undefined || configured.trim() === '') {
+        return true;
+    }
+    const phone = canonicalizeYCloudPhone(telefone);
+    if (phone === null) {
+        return false;
+    }
+    return configured
+        .split(',')
+        .map((entry) => canonicalizeYCloudPhone(entry.trim()))
+        .some((entry) => entry !== null && entry === phone);
+}
+
 export interface WhatsAppInteractiveDecision {
     ativo: boolean;
     motivo: 'desativado' | 'todos' | 'allowlist' | 'fora_da_allowlist';
