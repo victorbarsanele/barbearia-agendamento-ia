@@ -72,7 +72,7 @@ import {
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import {
     interactiveAtivoPara,
-    isInteractiveServiceMenuOnMissingEnabled,
+    isInteractiveServiceMenuOnMissingAtivoPara,
 } from '../whatsapp/config';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
 import { consumirContextoRemarcacao } from './lembrete-agendamento.service';
@@ -4721,7 +4721,7 @@ function deveEnviarMenuServicosNoLugarDaPergunta(
 ): boolean {
     if (
         call.name !== 'buscarHorariosDisponiveis' ||
-        !isInteractiveServiceMenuOnMissingEnabled()
+        !isInteractiveServiceMenuOnMissingAtivoPara(phone)
     ) {
         return false;
     }

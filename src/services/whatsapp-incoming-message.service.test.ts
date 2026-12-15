@@ -3117,3 +3117,147 @@ describe('menu de serviços no lugar da pergunta do Gemini', () => {
         expect(interactiveMocks.send).not.toHaveBeenCalled();
     });
 });
+
+describe('atalho de pergunta de vaga sem serviço', () => {
+    const serviceId = 'c123456789012345678901234';
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-15T15:00:00-03:00'));
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv(
+            'WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ENABLED',
+            'true',
+        );
+        interactiveMocks.listarServicos.mockResolvedValue([
+            criarServico(),
+        ] as never);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('"tem vaga hj" envia a lista sem chamar o Gemini e o clique vai aos horários de hoje', async () => {
+        await processarMensagemRecebida(criarMensagem('tem vaga hj?'));
+
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                type: 'list',
+                body: 'Para ver os horários de hoje, escolha o serviço:',
+            }),
+        );
+
+        await processarMensagemRecebida(
+            criarReplyInterativo(`svc:${serviceId}`),
+        );
+        expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledWith(
+            serviceId,
+            '2026-12-15',
+        );
+    });
+
+    it('"tem vaga?" envia a lista sem data', async () => {
+        await processarMensagemRecebida(criarMensagem('tem vaga?'));
+
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                body: 'Para ver os horários, escolha o serviço:',
+            }),
+        );
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('frase com serviço segue para o Gemini', async () => {
+        await processarMensagemRecebida(
+            criarMensagem('tem vaga pra corte hoje?'),
+        );
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+    });
+
+    it('flag desligada segue para o Gemini', async () => {
+        vi.stubEnv(
+            'WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ENABLED',
+            '',
+        );
+
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+    });
+
+    it('fluxo interativo desligado segue para o Gemini', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
+
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+    });
+
+    it('allowlist própria: número listado recebe o menu, outro segue para o Gemini', async () => {
+        vi.stubEnv(
+            'WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST',
+            '5519997916667',
+        );
+
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+
+        vi.stubEnv(
+            'WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST',
+            phone,
+        );
+        vi.mocked(processarMensagemWhatsapp).mockClear();
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+        expect(interactiveMocks.send).toHaveBeenCalledOnce();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('allowlist preenchida sem entrada válida não libera ninguém', async () => {
+        vi.stubEnv(
+            'WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST',
+            'abc',
+        );
+
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+    });
+
+    it('com rascunho pendente segue para o Gemini', async () => {
+        await pendingRepository.salvar({
+            telefoneSessao: phone,
+            nomeCliente: 'Cliente',
+            telefoneCliente: phone,
+            servicoId: serviceId,
+            dataHoraInicio: new Date(Date.now() + 60 * 60_000),
+            mensagemCriacaoId: 'draft-message',
+            expiraEm: new Date(Date.now() + 30 * 60_000),
+        });
+
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).toHaveBeenCalledOnce();
+    });
+
+    it('com humano ativo o bot ignora e não envia o menu', async () => {
+        vi.mocked(obterEstadoEscalonamento).mockResolvedValue({
+            estado: 'HUMANO_ATIVO',
+        } as never);
+
+        await processarMensagemRecebida(criarMensagem('tem vaga hj'));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+});

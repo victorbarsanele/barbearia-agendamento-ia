@@ -51,6 +51,7 @@ import {
     getWhatsAppInteractiveMenuText,
     isInteractiveDeterministicSummaryEnabled,
     interactiveAtivoPara,
+    isInteractiveServiceMenuOnMissingAtivoPara,
     type WhatsAppInteractiveDecision,
 } from '../whatsapp/config';
 import * as servicoRepository from '../repositories/servico.repository';
@@ -93,6 +94,7 @@ import {
     INTERACTIVE_STALE_SLOT_TEXT,
 } from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
+import { detectarPerguntaDeVaga } from '../whatsapp/interactive-availability';
 import { normalizarSemAcentos } from '../utils/nome-cliente';
 import {
     getInteractiveFlowStateStore,
@@ -1027,6 +1029,42 @@ async function mostrarHorariosDia(
     });
 }
 
+/**
+ * "Tem vaga hj?" sem serviço: o Gemini perguntaria o serviço em texto (e nem
+ * sempre chama a tool de horários antes). Com a funcionalidade ativa para o
+ * telefone, envia a lista de serviços direto, guardando a data pedida.
+ */
+async function talvezEnviarMenuPorPerguntaDeVaga(
+    phone: string,
+    text: string,
+): Promise<boolean> {
+    if (!isInteractiveServiceMenuOnMissingAtivoPara(phone)) {
+        return false;
+    }
+    const pergunta = detectarPerguntaDeVaga(
+        text,
+        chaveDataEmBrasilia(new Date()),
+    );
+    if (!pergunta || !interactiveAtivoPara(phone).ativo) {
+        return false;
+    }
+    const estado = await obterEstadoEscalonamento(phone);
+    if (
+        estado?.estado === EstadoEscalonamento.ESCALADO ||
+        estado?.estado === EstadoEscalonamento.HUMANO_ATIVO
+    ) {
+        return false;
+    }
+    if (
+        await getPendingAgendamentoRepository().obterValido(phone, new Date())
+    ) {
+        return false;
+    }
+
+    await enviarListaServicosParaConsulta(phone, pergunta.data);
+    return true;
+}
+
 async function talvezEnviarMenuInicial(
     phone: string,
     text: string,
@@ -1923,6 +1961,15 @@ async function processarMensagemRecebidaInterno(
             message.kind === 'text' &&
             text &&
             (await talvezEnviarMenuInicial(phone, text))
+        ) {
+            return;
+        }
+
+        if (
+            !isInteractiveReply &&
+            message.kind === 'text' &&
+            text &&
+            (await talvezEnviarMenuPorPerguntaDeVaga(phone, text))
         ) {
             return;
         }
