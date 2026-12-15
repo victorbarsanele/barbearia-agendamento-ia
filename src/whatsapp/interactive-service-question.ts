@@ -34,6 +34,18 @@ export function respostaPerguntaQualServico(
 }
 
 /**
+ * O cliente falou de alguma data, mesmo uma que não resolvemos? Nesse caso a
+ * data de um pedido anterior não vale mais.
+ */
+export function mencionaData(text: string): boolean {
+    return (
+        /\b(?:hoje|hj|amanha|semana|mes|dia \d|domingo|segunda|terca|quarta|quinta|sexta|sabado)\b/u.test(
+            normalizar(text),
+        ) || /\b\d{1,2}\/\d{1,2}\b/u.test(text)
+    );
+}
+
+/**
  * Data citada pelo cliente: hoje, amanhã, depois de amanhã ou um dia da semana
  * (próxima ocorrência, contando hoje). Null quando não há exatamente uma.
  */
