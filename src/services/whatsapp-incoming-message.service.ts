@@ -395,10 +395,10 @@ async function enviarListaServicos(
                           action: 'sobrancelha',
                       }),
                       title: truncarNomeComReticencias(
-                          `Com ${adicional.nome.toLocaleLowerCase('pt-BR')}`,
+                          `Serviços + ${adicional.nome.toLocaleLowerCase('pt-BR')}`,
                           24,
                       ),
-                      description: 'Feito junto, sem tempo extra',
+                      description: 'Feitos juntos, sem tempo extra',
                   },
               ]
             : [];
