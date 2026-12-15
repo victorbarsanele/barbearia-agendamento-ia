@@ -45,6 +45,17 @@ describe('interactive action IDs', () => {
             'mais:c123abc:20261203:a:16',
         ],
         [{ type: 'other-date', serviceId: 'c123abc' }, 'dia:outra:c123abc'],
+        [{ type: 'appointment', appointmentId: 'c123abc' }, 'ag:c123abc'],
+        [{ type: 'cancel-ask', appointmentId: 'c123abc' }, 'can:c123abc'],
+        [
+            {
+                type: 'cancel-confirm',
+                appointmentId: 'c123abc',
+                dateTime: '202612121530',
+            },
+            'cok:c123abc:202612121530',
+        ],
+        [{ type: 'cancel-keep', appointmentId: 'c123abc' }, 'cno:c123abc'],
     ] as const)('round-trips %s', (action, encoded) => {
         expect(encodeInteractiveAction(action)).toBe(encoded);
         expect(decodeInteractiveAction(encoded)).toEqual(action);
@@ -78,6 +89,16 @@ describe('interactive action IDs', () => {
         `dia:${'a'.repeat(188)}:20261203`,
         `dia:outra:${'a'.repeat(191)}`,
         `svc:${'a'.repeat(197)}`,
+        'ag:',
+        'ag:has space',
+        'ag:c123:extra',
+        'can:',
+        'can:c123:202612121530',
+        'cok:c123',
+        'cok:c123:202602301200',
+        'cok:c123:202612121530:extra',
+        'cno:c1.c2',
+        `can:${'a'.repeat(197)}`,
         'menu:agendar'.padEnd(201, 'x'),
         null,
         123,

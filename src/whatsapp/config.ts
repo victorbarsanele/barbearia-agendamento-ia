@@ -25,17 +25,13 @@ export function isInteractiveServiceMenuOnMissingEnabled(): boolean {
 }
 
 /**
- * Restringe a funcionalidade acima por telefone. Vazia: vale para todos.
+ * Allowlist por funcionalidade. Vazia: vale para todos.
  * Preenchida sem nenhuma entrada válida: ninguém (falha fechada, sem derrubar o boot).
  */
-export function isInteractiveServiceMenuOnMissingAtivoPara(
+function telefoneNaAllowlistDaFlag(
+    configured: string | undefined,
     telefone: string,
 ): boolean {
-    if (!isInteractiveServiceMenuOnMissingEnabled()) {
-        return false;
-    }
-    const configured =
-        process.env.WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST;
     if (configured === undefined || configured.trim() === '') {
         return true;
     }
@@ -47,6 +43,36 @@ export function isInteractiveServiceMenuOnMissingAtivoPara(
         .split(',')
         .map((entry) => canonicalizeYCloudPhone(entry.trim()))
         .some((entry) => entry !== null && entry === phone);
+}
+
+/** Restringe a funcionalidade acima por telefone, pela allowlist própria. */
+export function isInteractiveServiceMenuOnMissingAtivoPara(
+    telefone: string,
+): boolean {
+    if (!isInteractiveServiceMenuOnMissingEnabled()) {
+        return false;
+    }
+    return telefoneNaAllowlistDaFlag(
+        process.env.WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST,
+        telefone,
+    );
+}
+
+/**
+ * "Meus horários" respondido pelo backend, com botão para desmarcar.
+ * Desligada por padrão; exige também o fluxo interativo ativo para o telefone.
+ * A allowlist segue a mesma regra das demais flags.
+ */
+export function isInteractiveMyAppointmentsAtivoPara(
+    telefone: string,
+): boolean {
+    return (
+        process.env.WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED === 'true' &&
+        telefoneNaAllowlistDaFlag(
+            process.env.WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST,
+            telefone,
+        )
+    );
 }
 
 export interface WhatsAppInteractiveDecision {

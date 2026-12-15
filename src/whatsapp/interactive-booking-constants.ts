@@ -41,3 +41,18 @@ export const INTERACTIVE_PERIOD_TITLES = {
     t: 'Tarde',
     n: 'Noite',
 } as const;
+export const MY_APPOINTMENTS_LIST_BUTTON = 'Ver horários';
+export const MY_APPOINTMENTS_LIST_SECTION = 'Seus horários';
+export const MY_APPOINTMENTS_LIST_PROMPT =
+    'Você tem mais de um horário agendado. Escolha um:';
+export const MY_APPOINTMENTS_EMPTY_TEXT = 'Você não tem horários agendados.';
+export const MY_APPOINTMENTS_STALE_TEXT =
+    'Esse agendamento mudou ou não está mais ativo.';
+export const MY_APPOINTMENTS_LOAD_FAILED_TEXT =
+    'Não consegui consultar seus horários agora. Tente de novo em instantes ou escreva o que você precisa.';
+export const MY_APPOINTMENTS_CANCEL_FAILED_TEXT =
+    'Não consegui desmarcar agora. Tente de novo em instantes ou escreva o que você precisa.';
+export const MY_APPOINTMENTS_CANCEL_TITLE = 'Desmarcar';
+export const MY_APPOINTMENTS_CONFIRM_TITLE = 'Sim, desmarcar';
+export const MY_APPOINTMENTS_KEEP_TITLE = 'Manter horário';
+export const MY_APPOINTMENTS_BOOK_TITLE = 'Agendar';

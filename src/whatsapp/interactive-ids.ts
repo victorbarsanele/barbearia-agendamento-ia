@@ -5,7 +5,16 @@ export type InteractiveMenuAction =
     | 'outro'
     | 'sobrancelha';
 
+/** Ações sobre um agendamento existente ("Meus horários"). */
+export type AppointmentInteractiveAction =
+    | { type: 'appointment'; appointmentId: string }
+    | { type: 'cancel-ask'; appointmentId: string }
+    /** `dateTime` (YYYYMMDDHHmm) é o horário que o cliente viu ao confirmar. */
+    | { type: 'cancel-confirm'; appointmentId: string; dateTime: string }
+    | { type: 'cancel-keep'; appointmentId: string };
+
 export type DecodedInteractiveAction =
+    | AppointmentInteractiveAction
     | { type: 'menu'; action: InteractiveMenuAction }
     | { type: 'service'; serviceId: string }
     | { type: 'day'; serviceId: string; date: string }
@@ -40,6 +49,53 @@ const MENU_ACTIONS = new Set<InteractiveMenuAction>([
 const PERIOD_CODES = new Set(['m', 't', 'n']);
 const MORE_PERIOD_CODES = new Set(['m', 't', 'n', 'a']);
 const MAX_INTERACTIVE_OFFSET = 47;
+const APPOINTMENT_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+const APPOINTMENT_PREFIXES = {
+    appointment: 'ag:',
+    'cancel-ask': 'can:',
+    'cancel-confirm': 'cok:',
+    'cancel-keep': 'cno:',
+} as const;
+
+export function isAppointmentAction(
+    action: DecodedInteractiveAction,
+): action is AppointmentInteractiveAction {
+    return action.type in APPOINTMENT_PREFIXES;
+}
+
+function encodeAppointmentAction(action: AppointmentInteractiveAction): string {
+    const suffix =
+        action.type === 'cancel-confirm' ? `:${action.dateTime}` : '';
+    const encoded = `${APPOINTMENT_PREFIXES[action.type]}${action.appointmentId}${suffix}`;
+    if (decodeAppointmentAction(encoded) === null) {
+        throw new Error('ID de agendamento interativo inválido.');
+    }
+    return encoded;
+}
+
+function decodeAppointmentAction(
+    value: string,
+): AppointmentInteractiveAction | null {
+    const type = (
+        Object.keys(APPOINTMENT_PREFIXES) as Array<
+            AppointmentInteractiveAction['type']
+        >
+    ).find((key) => value.startsWith(APPOINTMENT_PREFIXES[key]));
+    if (!type || value.length > MAX_INTERACTIVE_ID_LENGTH) {
+        return null;
+    }
+    const parts = value.slice(APPOINTMENT_PREFIXES[type].length).split(':');
+    const [appointmentId, dateTime] = parts;
+    if (!APPOINTMENT_ID_PATTERN.test(appointmentId)) {
+        return null;
+    }
+    if (type === 'cancel-confirm') {
+        return parts.length === 2 && validDateTime(dateTime)
+            ? { type, appointmentId, dateTime }
+            : null;
+    }
+    return parts.length === 1 ? { type, appointmentId } : null;
+}
 
 export function separarSelecao(selecao: string): {
     servicoId: string;
@@ -111,6 +167,10 @@ function validServiceIdForPrefix(serviceId: string, prefix: string): boolean {
 export function encodeInteractiveAction(
     action: DecodedInteractiveAction,
 ): string {
+    if (isAppointmentAction(action)) {
+        return encodeAppointmentAction(action);
+    }
+
     if (action.type === 'menu') {
         if (!MENU_ACTIONS.has(action.action)) {
             throw new Error('Ação de menu interativo inválida.');
@@ -309,5 +369,5 @@ export function decodeInteractiveAction(
         };
     }
 
-    return null;
+    return decodeAppointmentAction(value);
 }
