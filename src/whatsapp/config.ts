@@ -12,6 +12,18 @@ export function isInteractiveDeterministicSummaryEnabled(): boolean {
     return process.env.INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED === 'true';
 }
 
+/**
+ * Quando o Gemini precisa do serviço para consultar horários, o backend envia
+ * a lista interativa de serviços em vez de deixar o Gemini perguntar em texto.
+ * Desligada por padrão; exige também o fluxo interativo ativo para o telefone.
+ */
+export function isInteractiveServiceMenuOnMissingEnabled(): boolean {
+    return (
+        process.env.WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ENABLED ===
+        'true'
+    );
+}
+
 export interface WhatsAppInteractiveDecision {
     ativo: boolean;
     motivo: 'desativado' | 'todos' | 'allowlist' | 'fora_da_allowlist';

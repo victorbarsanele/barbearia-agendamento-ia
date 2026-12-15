@@ -99,7 +99,7 @@ export class InMemoryInteractiveFlowStateStore implements InteractiveFlowStateSt
     }
 }
 
-function ttlConfigurado(): number {
+export function ttlConfigurado(): number {
     const configured = Number(process.env.PENDING_BOOKING_TTL_MS);
     return Number.isFinite(configured) && configured > 0
         ? configured
