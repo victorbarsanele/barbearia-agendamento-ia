@@ -1362,7 +1362,7 @@ describe('processarMensagemRecebida', () => {
                 'Serviço 1',
                 'Serviço 2',
                 'Sobrancelha',
-                'Com sobrancelha',
+                'Serviços + sobrancelha',
             ]);
         });
 
@@ -1404,7 +1404,7 @@ describe('processarMensagemRecebida', () => {
 
             expect(rows).toHaveLength(10);
             expect(rows.slice(8).map((row) => row.title)).toEqual([
-                'Com sobrancelha',
+                'Serviços + sobrancelha',
                 'Outro serviço',
             ]);
         });
