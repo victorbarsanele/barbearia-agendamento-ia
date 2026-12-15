@@ -2993,13 +2993,16 @@ describe('menu de serviços no lugar da pergunta do Gemini', () => {
         });
     }
 
-    beforeEach(() => {
+    beforeEach(async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(new Date('2026-12-15T15:00:00-03:00'));
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
         interactiveMocks.listarServicos.mockResolvedValue([
             criarServico(),
         ] as never);
+        // A data pendente vive no módulo: um menu sem data a apaga entre testes.
+        await processarMensagemRecebida(criarReplyInterativo('menu:agendar'));
+        interactiveMocks.send.mockClear();
     });
 
     afterEach(() => {
@@ -3109,6 +3112,28 @@ describe('menu de serviços no lugar da pergunta do Gemini', () => {
 
         expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
         expect(calcularDiasDisponiveisInterativos).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        ['mantém a data quando o novo pedido não cita data', false, '18/12, '],
+        ['descarta a data quando o novo pedido cita uma data vaga', true, ''],
+    ])('%s', async (_nome, dataIndefinida, trecho) => {
+        simularMenuSolicitado('2026-12-18');
+        await processarMensagemRecebida(criarMensagem('tem vaga sexta?'));
+
+        vi.mocked(processarMensagemWhatsapp).mockResolvedValue({
+            menuServicos: { data: null, dataIndefinida },
+        });
+        await processarMensagemRecebida(criarMensagem('tem vaga?'));
+
+        expect(interactiveMocks.send).toHaveBeenLastCalledWith(
+            phone,
+            expect.objectContaining({
+                body: trecho
+                    ? 'Para ver os horários de 18/12, escolha o serviço:'
+                    : 'Para ver os horários, escolha o serviço:',
+            }),
+        );
     });
 
     it('sem sinal do Gemini nada é enviado pelo serviço de entrada', async () => {

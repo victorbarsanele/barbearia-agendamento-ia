@@ -421,13 +421,18 @@ async function enviarListaServicos(
     );
 }
 
-function consumirDataPendente(phone: string): string | null {
+function lerDataPendente(phone: string): string | null {
     const pendente = INTERACTIVE_DATA_PENDENTE.get(phone);
-    INTERACTIVE_DATA_PENDENTE.delete(phone);
     if (!pendente || Date.now() - pendente.em >= ttlConfigurado()) {
         return null;
     }
     return pendente.data;
+}
+
+function consumirDataPendente(phone: string): string | null {
+    const data = lerDataPendente(phone);
+    INTERACTIVE_DATA_PENDENTE.delete(phone);
+    return data;
 }
 
 /**
@@ -438,11 +443,18 @@ function consumirDataPendente(phone: string): string | null {
 async function enviarListaServicosParaConsulta(
     phone: string,
     data: string | null,
+    dataIndefinida = false,
 ): Promise<void> {
     const hoje = chaveDataEmBrasilia(new Date());
+    // "Tem vaga?" depois de "tem vaga sexta?" continua falando de sexta.
+    // Lida antes do envio, que apaga a data pendente.
+    const pedida =
+        data ?? (dataIndefinida ? null : lerDataPendente(phone));
     const dataValida =
-        data !== null && /^\d{4}-\d{2}-\d{2}$/.test(data) && data >= hoje
-            ? data
+        pedida !== null &&
+        /^\d{4}-\d{2}-\d{2}$/.test(pedida) &&
+        pedida >= hoje
+            ? pedida
             : null;
     const quando =
         dataValida === null
@@ -1541,6 +1553,7 @@ async function processarTextoDeCliente(
         await enviarListaServicosParaConsulta(
             phone,
             resultado.menuServicos.data,
+            resultado.menuServicos.dataIndefinida,
         );
     }
 }

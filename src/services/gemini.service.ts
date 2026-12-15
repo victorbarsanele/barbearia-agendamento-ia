@@ -76,6 +76,7 @@ import {
 } from '../whatsapp/config';
 import {
     extrairDataPedida,
+    mencionaData,
     respostaPerguntaQualServico,
 } from '../whatsapp/interactive-service-question';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
@@ -367,7 +368,11 @@ type ResultadoTurnoGemini = {
  * Sinal para o serviço de entrada enviar a lista de serviços. `data` é a data
  * (YYYY-MM-DD) que o Gemini tentou consultar, ainda sem validação.
  */
-export type MenuServicosSolicitado = { data: string | null };
+export type MenuServicosSolicitado = {
+    data: string | null;
+    /** O cliente citou uma data que não foi resolvida: não herdar a anterior. */
+    dataIndefinida?: boolean;
+};
 export type ResultadoProcessamentoMensagem = {
     menuServicos?: MenuServicosSolicitado;
 };
@@ -4765,8 +4770,12 @@ function menuNoLugarDaResposta(
     ) {
         return null;
     }
+    const data = extrairDataPedida(texto, chaveDataEmBrasilia(new Date()));
     return {
-        data: extrairDataPedida(texto, chaveDataEmBrasilia(new Date())),
+        data,
+        ...(data === null && mencionaData(texto)
+            ? { dataIndefinida: true }
+            : {}),
     };
 }
 
