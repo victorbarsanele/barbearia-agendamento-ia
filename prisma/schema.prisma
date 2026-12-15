@@ -100,11 +100,15 @@ model Servico {
   duracaoMinutos            Int
   preco                     Decimal?                @db.Decimal(10, 2)
   permiteExtensaoFechamento Boolean                 @default(false)
-  agendamentos              Agendamento[]
+  ehAdicional               Boolean                 @default(false)
+  aceitaAdicional           Boolean                 @default(false)
+  agendamentos              Agendamento[]           @relation("ServicoPrincipal")
+  agendamentosComoAdicional Agendamento[]           @relation("ServicoAdicional")
   pacotes                   PacoteServico[]
   pacotesClientes           PacoteClienteServico[]
   lotes                     LoteAgendamento[]
-  rascunhosAgendamento      RascunhoAgendamento[]
+  rascunhosAgendamento      RascunhoAgendamento[]   @relation("RascunhoServico")
+  rascunhosComoAdicional    RascunhoAgendamento[]   @relation("RascunhoServicoAdicional")
 
   @@map("servicos")
 }
@@ -113,6 +117,7 @@ model Agendamento {
   id              String            @id @default(cuid())
   clienteId       String
   servicoId       String
+  servicoAdicionalId String?
   origem          OrigemAgendamento?
   precoUnitario   Decimal?          @db.Decimal(10, 2)
   pacoteClienteId String?
@@ -130,7 +135,8 @@ model Agendamento {
   updatedAt       DateTime          @updatedAt @db.Timestamptz(3)
 
   cliente         Cliente           @relation(fields: [clienteId], references: [id], onDelete: Restrict)
-  servico         Servico           @relation(fields: [servicoId], references: [id], onDelete: Restrict)
+  servico         Servico           @relation("ServicoPrincipal", fields: [servicoId], references: [id], onDelete: Restrict)
+  servicoAdicional Servico?         @relation("ServicoAdicional", fields: [servicoAdicionalId], references: [id], onDelete: Restrict)
   pacoteCliente   PacoteCliente?    @relation(fields: [pacoteClienteId], references: [id], onDelete: Restrict)
   lote            LoteAgendamento?  @relation(fields: [loteId], references: [id], onDelete: SetNull)
   lembretes       LembreteAgendamentoEnvio[]
@@ -138,6 +144,7 @@ model Agendamento {
 
   @@index([clienteId])
   @@index([servicoId])
+  @@index([servicoAdicionalId])
   @@index([pacoteClienteId])
   @@index([loteId])
   @@index([dataHoraInicio, dataHoraFim, status])
@@ -345,6 +352,7 @@ model RascunhoAgendamento {
   nomeCliente       String
   telefoneCliente   String
   servicoId        String
+  servicoAdicionalId String?
   dataHoraInicio   DateTime @db.Timestamptz(3)
   mensagemCriacaoId String
   criadoEm         DateTime @default(now()) @db.Timestamptz(3)
@@ -352,10 +360,12 @@ model RascunhoAgendamento {
   lembreteEnviadoEm DateTime? @db.Timestamptz(3)
   resumoEnviadoEm  DateTime? @db.Timestamptz(3)
 
-  servico          Servico  @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+  servico          Servico  @relation("RascunhoServico", fields: [servicoId], references: [id], onDelete: Cascade)
+  servicoAdicional Servico? @relation("RascunhoServicoAdicional", fields: [servicoAdicionalId], references: [id], onDelete: Cascade)
 
   @@index([expiraEm])
   @@index([servicoId])
+  @@index([servicoAdicionalId])
   @@map("rascunhos_agendamento")
 }
 

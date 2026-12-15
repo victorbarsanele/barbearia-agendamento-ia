@@ -15,12 +15,16 @@ function buildPayload(
     duracaoMinutos: string,
     precoNumero: number | undefined,
     permiteExtensaoFechamento: boolean,
+    ehAdicional: boolean,
+    aceitaAdicional: boolean,
 ): ServicoPayload {
     return {
         nome: nome.trim(),
         duracaoMinutos: Number(duracaoMinutos),
         preco: precoNumero ?? null,
         permiteExtensaoFechamento,
+        ehAdicional,
+        aceitaAdicional,
     };
 }
 
@@ -32,6 +36,8 @@ export function NovoServicoPage() {
     const [preco, setPreco] = useState('');
     const [permiteExtensaoFechamento, setPermiteExtensaoFechamento] =
         useState(false);
+    const [ehAdicional, setEhAdicional] = useState(false);
+    const [aceitaAdicional, setAceitaAdicional] = useState(false);
 
     const [submetendo, setSubmetendo] = useState(false);
     const [erro, setErro] = useState<string | null>(null);
@@ -89,6 +95,8 @@ export function NovoServicoPage() {
                     duracaoMinutos,
                     precoNumero,
                     permiteExtensaoFechamento,
+                    ehAdicional,
+                    aceitaAdicional,
                 ),
             );
             setSucesso('Servico cadastrado com sucesso! Redirecionando...');
@@ -140,6 +148,26 @@ export function NovoServicoPage() {
                         onChange={setPermiteExtensaoFechamento}
                     >
                         Permite estender fechamento na quinta/sexta às 19h30
+                    </Checkbox>
+
+                    <Checkbox
+                        checked={ehAdicional}
+                        onChange={(marcado) => {
+                            setEhAdicional(marcado);
+                            if (marcado) setAceitaAdicional(false);
+                        }}
+                    >
+                        É adicional (pode ser feito junto de outro serviço)
+                    </Checkbox>
+
+                    <Checkbox
+                        checked={aceitaAdicional}
+                        onChange={(marcado) => {
+                            setAceitaAdicional(marcado);
+                            if (marcado) setEhAdicional(false);
+                        }}
+                    >
+                        Aceita adicional sem aumentar a duração
                     </Checkbox>
 
                     <div>

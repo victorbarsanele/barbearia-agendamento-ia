@@ -1,4 +1,5 @@
 import { StatusAgendamento } from '@prisma/client';
+import { nomeDoAtendimento } from '../utils/servico-adicional';
 import type { LembreteButtonAction } from '../whatsapp/types';
 import { AppError } from '../lib/app-error';
 import {
@@ -79,10 +80,15 @@ function formatarHorario(data: Date): string {
 }
 
 export function montarParametrosTemplateLembrete(
-    agendamento: Pick<AgendamentoParaLembrete, 'dataHoraInicio' | 'servico'>,
+    agendamento: Pick<AgendamentoParaLembrete, 'dataHoraInicio' | 'servico'> & {
+        servicoAdicional?: { nome: string } | null;
+    },
 ): YCloudTemplateParameter[] {
     return [
-        agendamento.servico.nome,
+        nomeDoAtendimento(
+            agendamento.servico,
+            agendamento.servicoAdicional,
+        ),
         formatarData(agendamento.dataHoraInicio),
         formatarHorario(agendamento.dataHoraInicio),
     ].map((text) => ({ type: 'text', text }));

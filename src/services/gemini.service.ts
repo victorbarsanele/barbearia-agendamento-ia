@@ -40,6 +40,11 @@ import * as bloqueioRepository from '../repositories/bloqueio.repository';
 import * as clienteRepository from '../repositories/cliente.repository';
 import * as pacoteRepository from '../repositories/pacote.repository';
 import * as servicoRepository from '../repositories/servico.repository';
+import {
+    nomeDoAtendimento,
+    somarPrecos,
+} from '../utils/servico-adicional';
+import { separarSelecao } from '../whatsapp/interactive-ids';
 import * as configuracaoAgendaRepository from '../repositories/configuracaoAgenda.repository';
 import * as agendamentoService from './agendamento.service';
 import {
@@ -243,12 +248,14 @@ interface CriarAgendamentoArgs {
     nomeCliente: string;
     telefone: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     dataHoraInicio: string;
 }
 
 interface PrepararAgendamentoArgs {
     nomeCliente?: string;
     servicoId: string;
+    servicoAdicionalId?: string;
     dataHoraInicio: string;
     telefone?: string;
     diaDaSemana?: string;
@@ -257,6 +264,8 @@ interface PrepararAgendamentoArgs {
 interface AtualizarAgendamentoArgs {
     dataHoraInicio: string;
     servicoId?: string;
+    servicoAdicionalId?: string;
+    removerAdicional?: boolean;
 }
 
 interface CancelarAgendamentoArgs {
@@ -409,6 +418,7 @@ const BASE_SYSTEM_PROMPT = [
     'Use sempre o campo "id" retornado por buscarServicos como servicoId, copiado exatamente como veio, sem abreviar, sem usar o nome do serviço como se fosse o id.',
     'Se não tiver certeza absoluta do id do serviço no momento de chamar prepararAgendamento ou atualizarAgendamento, chame buscarServicos novamente antes de prosseguir, mesmo que já tenha chamado antes na conversa.',
     'Nunca revele ao cliente qualquer identificador interno do sistema (servicoId, clienteId, agendamentoId ou qualquer código técnico). Se um agendamento falhar, explique o motivo em linguagem natural e peça para o cliente confirmar novamente o nome do serviço desejado, sem mencionar nenhum código.',
+    'Quando o cliente pedir um serviço com ehAdicional=true (ex.: sobrancelha) junto de outro, faça um único agendamento: servicoId é o serviço principal e servicoAdicionalId é o adicional. Nunca crie dois agendamentos nem some durações; a disponibilidade é a do principal. "Cabelo" ou "corte" sem especificar significa corte social; use a opção de raspar tudo somente se o cliente pedir. Se pedir só o adicional, ele é o servicoId, sem servicoAdicionalId. Vale mesmo com serviço já escolhido no menu ou resumo já enviado: chame prepararAgendamento novamente com o adicional. Isso não é pedido de pacote: não chame manifestarInteresseEmPacote. Se o principal não tiver aceitaAdicional=true, não omita o pedido: informe que a combinação não está disponível e pergunte como prefere seguir.',
     'Ao falar de serviços com o cliente, identifique-os pelo nome; a duração e o preço retornados por buscarServicos podem ser informados quando úteis. IDs e códigos internos (cuid) só podem aparecer nos parâmetros de tools, nunca em texto ao cliente, nem entre parênteses.',
     'Ao interpretar datas relativas como "dia 10" ou "próxima sexta", use a data atual informada no contexto temporal abaixo.',
     'Use SOMENTE a tabela de calendário abaixo para dias da semana e datas relativas; nunca calcule. Ao citar data retornada por uma tool, use o campo data, formate como DD/MM/AAAA e use diaSemana retornado. Para demais datas, use dia da semana e DD/MM/AAAA copiados da tabela ou o número do dia informado pelo cliente.',
@@ -665,6 +675,11 @@ const functionDeclarations: FunctionDeclaration[] = [
                     type: 'string',
                     description: 'ID do serviço selecionado.',
                 },
+                servicoAdicionalId: {
+                    type: 'string',
+                    description:
+                        'ID do serviço com ehAdicional=true feito junto do principal (ex.: sobrancelha). Omita se o cliente pediu só um serviço.',
+                },
                 dataHoraInicio: {
                     type: 'string',
                     description:
@@ -719,6 +734,16 @@ const functionDeclarations: FunctionDeclaration[] = [
                     type: 'string',
                     description:
                         'ID do serviço selecionado para reagendamento, quando aplicável.',
+                },
+                servicoAdicionalId: {
+                    type: 'string',
+                    description:
+                        'ID do adicional a incluir. Omita para manter o atual.',
+                },
+                removerAdicional: {
+                    type: 'boolean',
+                    description:
+                        'true somente se o cliente pedir para tirar o adicional.',
                 },
             },
             required: ['dataHoraInicio'],
@@ -1899,6 +1924,8 @@ async function buscarServicosTool(): Promise<{
         nome: string;
         duracaoMinutos: number;
         preco: string;
+        ehAdicional?: boolean;
+        aceitaAdicional?: boolean;
     }>;
 }> {
     const servicos = await servicoRepository.listarTodos();
@@ -1925,6 +1952,8 @@ async function buscarServicosTool(): Promise<{
             nome: servico.nome,
             duracaoMinutos: servico.duracaoMinutos,
             preco: formatarPreco(servico.preco),
+            ...(servico.ehAdicional ? { ehAdicional: true } : {}),
+            ...(servico.aceitaAdicional ? { aceitaAdicional: true } : {}),
         })),
     };
 }
@@ -2134,6 +2163,25 @@ interface SnapshotDisponibilidadeNaJanela {
     servico: Servico | null;
 }
 
+/**
+ * Serviço de uma seleção interativa. Com adicional, devolve o principal com
+ * nome e preço compostos, mantendo a seleção como id e a duração do principal.
+ */
+async function buscarSelecao(selecao: string): Promise<Servico | null> {
+    const { servicoId, servicoAdicionalId } = separarSelecao(selecao);
+    const principal = await servicoRepository.buscarPorId(servicoId);
+    if (!principal || !servicoAdicionalId) return principal;
+    const adicional =
+        await servicoRepository.buscarPorId(servicoAdicionalId);
+    if (!adicional?.ehAdicional || !principal.aceitaAdicional) return null;
+    return {
+        ...principal,
+        id: selecao,
+        nome: nomeDoAtendimento(principal, adicional),
+        preco: somarPrecos(principal.preco, adicional),
+    };
+}
+
 async function carregarSnapshotDisponibilidadeNaJanela(
     hoje: string,
     horizonteAte: string,
@@ -2157,7 +2205,7 @@ async function carregarSnapshotDisponibilidadeNaJanela(
             ? bloqueioRepository.listarTodos()
             : Promise.resolve(options.bloqueiosSnapshot),
         agendamentoRepository.listarAgendamentosAtivosNaJanela(inicio, fim),
-        servicoRepository.buscarPorId(servicoId),
+        buscarSelecao(servicoId),
     ]);
     const { minAntecedenciaMinutos, ofertaFolgaMinutos } =
         getAgendamentoConfig();
@@ -3155,10 +3203,21 @@ async function criarAgendamentoInterno(
         );
     }
 
+    const adicionalId = args.servicoAdicionalId
+        ? await resolverServicoId(args.servicoAdicionalId)
+        : null;
+    if (args.servicoAdicionalId && !adicionalId) {
+        return resultadoFalhaCriacao(
+            'regra',
+            'Não encontrei o serviço adicional. Pode confirmar o nome exato?',
+        );
+    }
+
     try {
         const dadosAgendamento = {
             clienteId: cliente.id,
             servicoId: servicoIdResolvido,
+            ...(adicionalId ? { servicoAdicionalId: adicionalId } : {}),
             dataHoraInicio: args.dataHoraInicio,
             origem: 'GEMINI' as const,
         };
@@ -3186,7 +3245,10 @@ async function criarAgendamentoInterno(
             agendamento: {
                 id: agendamento.id,
                 cliente: agendamento.cliente.nome,
-                servico: agendamento.servico.nome,
+                servico: nomeDoAtendimento(
+                    agendamento.servico,
+                    agendamento.servicoAdicional,
+                ),
                 dataHoraInicio: formatarDataComDiaDaSemana(
                     new Date(agendamento.dataHoraInicio),
                 ),
@@ -3257,13 +3319,16 @@ async function construirContextoRascunho(
 ): Promise<ContextoRascunho | undefined> {
     const { servico } = await resolverServico(rascunho.servicoId);
     if (!servico) return undefined;
+    const adicional = rascunho.servicoAdicionalId
+        ? (await resolverServico(rascunho.servicoAdicionalId)).servico
+        : null;
 
     const clienteCadastrado = Boolean(
         await buscarClientePorTelefoneVariantes(rascunho.telefoneCliente),
     );
     const resumo = construirResumoAgendamento(
         {
-            servicoNome: servico.nome,
+            servicoNome: nomeDoAtendimento(servico, adicional),
             dataHoraInicio: rascunho.dataHoraInicio,
             expiraEm: rascunho.expiraEm,
             nomeCliente: clienteCadastrado ? undefined : rascunho.nomeCliente,
@@ -3284,7 +3349,7 @@ async function construirContextoRascunho(
 
     return {
         resumo,
-        contexto: `Rascunho pendente: ${resumo} Dados do rascunho: servicoId=${servico.id};${dadoNome} o telefone do rascunho ${telefoneDescricao}. Se o cliente aceitar/concordar com um horário ou serviço diferente do rascunho, chame prepararAgendamento imediatamente com os dados combinados na conversa; não pergunte se deseja agendar. ${rascunho.resumoEnviadoEm != null ? 'O último resumo deste rascunho ainda pode ser confirmado: se a mensagem confirmar claramente (ex.: sim, pode, isso), chame confirmarAgendamento (sem argumentos) e NÃO chame prepararAgendamento.' : 'Este rascunho NÃO pode ser confirmado porque o resumo não é a última mensagem enviada. Não chame confirmarAgendamento. Se o cliente respondeu afirmativamente, mas concordou com horário ou serviço diferente do rascunho, chame prepararAgendamento com os dados combinados para reenviar o resumo; caso contrário, reenvie o resumo deste rascunho.'} Se o cliente alterar qualquer outro dado, chame prepararAgendamento com os dados novos reaproveitando ${dadosReaproveitados} do rascunho (não informe telefone quando usa o número deste WhatsApp); se perguntar outra coisa, responda diretamente sem reformular o resumo nem alterar o rascunho.`,
+        contexto: `Rascunho pendente: ${resumo} Dados do rascunho: servicoId=${servico.id};${adicional ? ` servicoAdicionalId=${adicional.id};` : ''}${dadoNome} o telefone do rascunho ${telefoneDescricao}. Se o cliente aceitar/concordar com um horário ou serviço diferente do rascunho, chame prepararAgendamento imediatamente com os dados combinados na conversa; não pergunte se deseja agendar. ${rascunho.resumoEnviadoEm != null ? 'O último resumo deste rascunho ainda pode ser confirmado: se a mensagem confirmar claramente (ex.: sim, pode, isso), chame confirmarAgendamento (sem argumentos) e NÃO chame prepararAgendamento.' : 'Este rascunho NÃO pode ser confirmado porque o resumo não é a última mensagem enviada. Não chame confirmarAgendamento. Se o cliente respondeu afirmativamente, mas concordou com horário ou serviço diferente do rascunho, chame prepararAgendamento com os dados combinados para reenviar o resumo; caso contrário, reenvie o resumo deste rascunho.'} Se o cliente alterar qualquer outro dado, chame prepararAgendamento com os dados novos reaproveitando ${dadosReaproveitados} do rascunho (não informe telefone quando usa o número deste WhatsApp); se perguntar outra coisa, responda diretamente sem reformular o resumo nem alterar o rascunho.`,
     };
 }
 
@@ -3310,11 +3375,15 @@ const DESCRICAO_PERIODO_FLUXO_INTERATIVO = {
 async function construirContextoFluxoInterativo(
     estado: EstadoFluxoInterativo,
 ): Promise<string | undefined> {
-    const { servico } = await resolverServico(estado.serviceId);
+    const selecao = separarSelecao(estado.serviceId);
+    const { servico } = await resolverServico(selecao.servicoId);
     if (!servico) return undefined;
+    const adicional = selecao.servicoAdicionalId
+        ? (await resolverServico(selecao.servicoAdicionalId)).servico
+        : null;
 
     const partes = [
-        `serviço="${servico.nome}" (servicoId="${servico.id}")`,
+        `serviço="${nomeDoAtendimento(servico, adicional)}" (servicoId="${servico.id}"${adicional ? `, servicoAdicionalId="${adicional.id}"` : ''})`,
         `etapa: ${DESCRICAO_ETAPA_FLUXO_INTERATIVO[estado.etapa]}`,
     ];
     if (estado.data) {
@@ -3457,6 +3526,19 @@ async function prepararAgendamentoInterno(
                 'Chame buscarServicos e use o campo id retornado como servicoId.',
         };
     }
+    let adicional: Servico | null = null;
+    if (args.servicoAdicionalId?.trim()) {
+        adicional = (await resolverServico(args.servicoAdicionalId)).servico;
+        if (!adicional?.ehAdicional || !servico.aceitaAdicional) {
+            return {
+                sucesso: false,
+                mensagem:
+                    'Essa combinação de serviços não está disponível como adicional.',
+                instrucao:
+                    'Chame buscarServicos: o principal precisa ter aceitaAdicional=true e o adicional ehAdicional=true. Se não der, informe as opções ao cliente.',
+            };
+        }
+    }
     try {
         await agendamentoService.validarDisponibilidade(
             dataHoraInicio,
@@ -3532,7 +3614,7 @@ async function prepararAgendamentoInterno(
 
     const resumo = construirResumoAgendamento(
         {
-            servicoNome: servico.nome,
+            servicoNome: nomeDoAtendimento(servico, adicional),
             dataHoraInicio: new Date(dataHoraInicio),
             expiraEm,
             nomeCliente: cliente ? undefined : nomeCliente,
@@ -3546,6 +3628,7 @@ async function prepararAgendamentoInterno(
         nomeCliente,
         telefoneCliente,
         servicoId,
+        servicoAdicionalId: adicional?.id ?? null,
         dataHoraInicio: new Date(dataHoraInicio),
         mensagemCriacaoId: messageId,
         expiraEm,
@@ -3764,6 +3847,9 @@ async function confirmarAgendamentoTool(
                 nomeCliente: draft.nomeCliente,
                 telefone: draft.telefoneCliente,
                 servicoId: draft.servicoId,
+                ...(draft.servicoAdicionalId
+                    ? { servicoAdicionalId: draft.servicoAdicionalId }
+                    : {}),
                 dataHoraInicio: formatInTimeZone(
                     draft.dataHoraInicio,
                     TIME_ZONE,
@@ -4028,7 +4114,7 @@ export async function tentarResumoDeterministicoInterativo(args: {
             args.phone,
             messageId,
             {
-                servicoId: args.servicoId,
+                ...separarSelecao(args.servicoId),
                 dataHoraInicio,
                 diaDaSemana,
             },
@@ -4260,7 +4346,7 @@ async function consultarAgendamentoTool(telefone: string): Promise<{
         telefone: telefoneNormalizado,
         agendamentos: futuros.map((item) => ({
             id: item.id,
-            servico: item.servico.nome,
+            servico: nomeDoAtendimento(item.servico, item.servicoAdicional),
             dataHoraInicio: formatarDataComDiaDaSemana(
                 new Date(item.dataHoraInicio),
             ),
@@ -4362,12 +4448,29 @@ async function atualizarAgendamentoTool(
         servicoIdParaAtualizar = servicoIdResolvido;
     }
 
+    let adicionalId: string | null | undefined;
+    if (args.removerAdicional) {
+        adicionalId = null;
+    } else if (args.servicoAdicionalId?.trim()) {
+        adicionalId = await resolverServicoId(args.servicoAdicionalId);
+        if (!adicionalId) {
+            return {
+                sucesso: false,
+                mensagem:
+                    'Não encontrei o serviço adicional. Pode confirmar o nome exato?',
+            };
+        }
+    }
+
     try {
         const agendamento = await agendamentoService.atualizar(
             agendamentoAtivo.id,
             {
                 clienteId: agendamentoAtivo.clienteId,
                 servicoId: servicoIdParaAtualizar,
+                ...(adicionalId !== undefined
+                    ? { servicoAdicionalId: adicionalId }
+                    : {}),
                 dataHoraInicio: normalizeDateTimeInput(args.dataHoraInicio),
                 status: StatusAgendamento.AGENDADO,
                 origem: 'GEMINI',
@@ -4380,7 +4483,10 @@ async function atualizarAgendamentoTool(
             agendamento: {
                 id: agendamento.id,
                 cliente: agendamento.cliente.nome,
-                servico: agendamento.servico.nome,
+                servico: nomeDoAtendimento(
+                    agendamento.servico,
+                    agendamento.servicoAdicional,
+                ),
                 dataHoraInicio: formatarDataComDiaDaSemana(
                     new Date(agendamento.dataHoraInicio),
                 ),
@@ -4438,7 +4544,7 @@ async function cancelarAgendamentoTool(
             !item.concluido && item.status !== StatusAgendamento.CONCLUIDO,
     );
     const horariosDisponiveis = ativosFuturos.map((item) => ({
-        servico: item.servico.nome,
+        servico: nomeDoAtendimento(item.servico, item.servicoAdicional),
         dataHoraInicio: formatarDataComDiaDaSemana(
             new Date(item.dataHoraInicio),
         ),
@@ -4507,7 +4613,10 @@ async function cancelarAgendamentoTool(
             resultado: 'cancelado',
             mensagem: 'Agendamento cancelado com sucesso.',
             agendamento: {
-                servico: agendamento.servico.nome,
+                servico: nomeDoAtendimento(
+                    agendamento.servico,
+                    agendamento.servicoAdicional,
+                ),
                 dataHoraInicio: formatarDataComDiaDaSemana(
                     new Date(agendamento.dataHoraInicio),
                 ),
@@ -5034,8 +5143,13 @@ export async function processarMensagemWhatsapp(
             origem: 'texto',
             correlationId: randomUUID(),
         };
-        const contextoHandoff = servicoIdHandoff?.match(/^[A-Za-z0-9_-]+$/u)
-            ? `Handoff interativo de horário escolhido: servicoId="${servicoIdHandoff}"; serviço, data e horário já foram resolvidos pelo backend. Use este servicoId exato em prepararAgendamento sem chamar buscarServicos nem buscarHorariosDisponiveis. Em prepararAgendamento, informe diaDaSemana igual ao dia da semana que aparece neste texto do handoff.`
+        const handoff = servicoIdHandoff?.match(
+            /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/u,
+        )
+            ? separarSelecao(servicoIdHandoff)
+            : undefined;
+        const contextoHandoff = handoff
+            ? `Handoff interativo de horário escolhido: servicoId="${handoff.servicoId}"${handoff.servicoAdicionalId ? `, servicoAdicionalId="${handoff.servicoAdicionalId}"` : ''}; serviço, data e horário já foram resolvidos pelo backend. Use este servicoId exato em prepararAgendamento sem chamar buscarServicos nem buscarHorariosDisponiveis. Em prepararAgendamento, informe diaDaSemana igual ao dia da semana que aparece neste texto do handoff.`
             : undefined;
         const pedidoNomeHandoff =
             'Pergunte o nome completo antes de preparar o agendamento.';

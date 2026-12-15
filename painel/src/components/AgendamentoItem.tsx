@@ -1,3 +1,7 @@
+import {
+    nomeDoAtendimento,
+    somarPrecos,
+} from '../utils/servicoAdicional';
 import { useState } from 'react';
 import {
     Check,
@@ -180,7 +184,7 @@ export function AgendamentoItem({
                         </p>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                             <span className="text-[var(--color-text-secondary)]">
-                                {agendamento.servico.nome}
+                                {nomeDoAtendimento(agendamento)}
                             </span>
                             <span
                                 aria-hidden="true"
@@ -203,7 +207,13 @@ export function AgendamentoItem({
                                         <span className="font-bold text-[var(--color-gold)]">
                                             {valorVisivel ? (
                                                 formatarPrecoBRL(
-                                                    agendamento.servico.preco,
+                                                    somarPrecos(
+                                                        agendamento.servico
+                                                            .preco,
+                                                        agendamento.servicoAdicional,
+                                                    ) ??
+                                                        agendamento.servico
+                                                            .preco,
                                                 )
                                             ) : (
                                                 <span aria-label="Valor do serviço oculto">
@@ -558,7 +568,7 @@ export function AgendamentoItem({
                 description="Confirme os dados antes de enviar o lembrete por WhatsApp."
                 descriptionItems={[
                     `Cliente: ${agendamento.cliente.nome}`,
-                    `Serviço: ${agendamento.servico.nome}`,
+                    `Serviço: ${nomeDoAtendimento(agendamento)}`,
                     `Data e horário: ${formatarDataHora(agendamento.dataHoraInicio)}`,
                 ]}
                 confirmText="Enviar lembrete"

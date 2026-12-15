@@ -14,6 +14,7 @@ export async function agendamentoRoutes(app: FastifyInstance): Promise<void> {
                     properties: {
                         clienteId: { type: 'string', minLength: 1 },
                         servicoId: { type: 'string', minLength: 1 },
+                        servicoAdicionalId: { type: ['string', 'null'] },
                         pacoteId: { type: 'string', minLength: 1 },
                         pacoteClienteId: { type: 'string', minLength: 1 },
                         dataHoraInicio: { type: 'string', format: 'date-time' },
@@ -103,6 +104,7 @@ export async function agendamentoRoutes(app: FastifyInstance): Promise<void> {
                     properties: {
                         clienteId: { type: 'string', minLength: 1 },
                         servicoId: { type: 'string', minLength: 1 },
+                        servicoAdicionalId: { type: ['string', 'null'] },
                         pacoteId: { type: 'string', minLength: 1 },
                         dataHoraInicio: { type: 'string', format: 'date-time' },
                         status: {

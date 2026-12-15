@@ -24,13 +24,21 @@ type AgendamentoBase = Prisma.AgendamentoGetPayload<{
     include: {
         cliente: true;
         servico: true;
+        servicoAdicional: true;
     };
 }>;
 
 export type AgendamentoComRelacoes = Omit<
     AgendamentoBase,
-    'numeroNoPacote' | 'concluidoEm' | 'concluidoPor' | 'avaliacaoSolicitadaEm'
+    | 'numeroNoPacote'
+    | 'concluidoEm'
+    | 'concluidoPor'
+    | 'avaliacaoSolicitadaEm'
+    | 'servicoAdicionalId'
+    | 'servicoAdicional'
 > & {
+    servicoAdicionalId?: string | null;
+    servicoAdicional?: AgendamentoBase['servicoAdicional'];
     numeroNoPacote?: number | null;
     avaliacaoSolicitadaEm?: Date | null;
     concluidoEm?: Date | null;
@@ -40,6 +48,7 @@ export type AgendamentoComRelacoes = Omit<
 interface SalvarAgendamentoData {
     clienteId: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     origem: OrigemAgendamento;
     precoUnitario?: Prisma.Decimal | null;
     pacoteClienteId?: string | null;
@@ -224,6 +233,7 @@ export interface AgendamentoPacoteCatalogoLock {
 const includeRelacoes = {
     cliente: true,
     servico: true,
+    servicoAdicional: true,
 } satisfies Prisma.AgendamentoInclude;
 
 const selectListagemComFiltros = {
@@ -244,6 +254,8 @@ const selectListagemComFiltros = {
     servico: {
         select: { nome: true, duracaoMinutos: true, preco: true },
     },
+    servicoAdicionalId: true,
+    servicoAdicional: { select: { nome: true, preco: true } },
     pacoteCliente: {
         select: {
             servicos: {
@@ -1348,7 +1360,7 @@ export async function contarAtivosPorServicoId(id: string): Promise<number> {
     try {
         return await prisma.agendamento.count({
             where: {
-                servicoId: id,
+                OR: [{ servicoId: id }, { servicoAdicionalId: id }],
                 status: { not: StatusAgendamento.CANCELADO },
             },
         });

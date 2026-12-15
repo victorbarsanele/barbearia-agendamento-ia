@@ -6,6 +6,8 @@ export async function criar(data: {
     duracaoMinutos: number;
     preco: number | null;
     permiteExtensaoFechamento: boolean;
+    ehAdicional?: boolean;
+    aceitaAdicional?: boolean;
 }): Promise<Servico> {
     return prisma.servico.create({ data });
 }
@@ -21,6 +23,8 @@ export async function atualizar(
         duracaoMinutos: number;
         preco: number | null;
         permiteExtensaoFechamento: boolean;
+        ehAdicional?: boolean;
+        aceitaAdicional?: boolean;
     },
 ): Promise<Servico> {
     return prisma.servico.update({

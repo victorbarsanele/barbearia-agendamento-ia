@@ -43,6 +43,8 @@ export async function criar(data: {
     duracaoMinutos: number;
     preco?: number | null;
     permiteExtensaoFechamento?: boolean;
+    ehAdicional?: boolean;
+    aceitaAdicional?: boolean;
 }): Promise<Servico> {
     if (data.duracaoMinutos <= 0) {
         throw new AppError(
@@ -59,6 +61,12 @@ export async function criar(data: {
         duracaoMinutos: data.duracaoMinutos,
         preco: data.preco ?? null,
         permiteExtensaoFechamento: data.permiteExtensaoFechamento ?? false,
+        ...(data.ehAdicional !== undefined
+            ? { ehAdicional: data.ehAdicional }
+            : {}),
+        ...(data.aceitaAdicional !== undefined
+            ? { aceitaAdicional: data.aceitaAdicional }
+            : {}),
     });
 }
 
@@ -78,6 +86,8 @@ export async function atualizar(
         duracaoMinutos: number;
         preco?: number | null;
         permiteExtensaoFechamento?: boolean;
+        ehAdicional?: boolean;
+        aceitaAdicional?: boolean;
     },
 ): Promise<Servico> {
     const servicoExistente = await servicoRepository.buscarPorId(id);
@@ -106,6 +116,12 @@ export async function atualizar(
         permiteExtensaoFechamento:
             data.permiteExtensaoFechamento ??
             servicoExistente.permiteExtensaoFechamento,
+        ...(data.ehAdicional !== undefined
+            ? { ehAdicional: data.ehAdicional }
+            : {}),
+        ...(data.aceitaAdicional !== undefined
+            ? { aceitaAdicional: data.aceitaAdicional }
+            : {}),
     });
     if (
         getGoogleCalendarConfig().enabled &&

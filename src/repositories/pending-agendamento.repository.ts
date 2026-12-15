@@ -7,6 +7,7 @@ export interface PendingAgendamento {
     nomeCliente: string;
     telefoneCliente: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     dataHoraInicio: Date;
     mensagemCriacaoId: string;
     criadoEm: Date;
@@ -132,6 +133,7 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
                 nomeCliente: draft.nomeCliente,
                 telefoneCliente: draft.telefoneCliente,
                 servicoId: draft.servicoId,
+                servicoAdicionalId: draft.servicoAdicionalId ?? null,
                 dataHoraInicio: draft.dataHoraInicio,
                 mensagemCriacaoId: draft.mensagemCriacaoId,
                 criadoEm: draft.criadoEm ?? new Date(),
@@ -155,6 +157,7 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
                 "nomeCliente",
                 "telefoneCliente",
                 "servicoId",
+                "servicoAdicionalId",
                 "dataHoraInicio",
                 "mensagemCriacaoId",
                 "criadoEm",
@@ -167,6 +170,7 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
                 ${draft.nomeCliente},
                 ${draft.telefoneCliente},
                 ${draft.servicoId},
+                ${draft.servicoAdicionalId ?? null},
                 ${draft.dataHoraInicio},
                 ${draft.mensagemCriacaoId},
                 ${draft.criadoEm},
@@ -336,6 +340,7 @@ export class PrismaPendingAgendamentoRepository implements PendingAgendamentoRep
                 "nomeCliente",
                 "telefoneCliente",
                 "servicoId",
+                "servicoAdicionalId",
                 "dataHoraInicio",
                 "mensagemCriacaoId",
                 "criadoEm",

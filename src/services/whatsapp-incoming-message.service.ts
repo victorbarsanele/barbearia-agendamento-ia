@@ -60,6 +60,7 @@ import {
     encodeInteractiveAction,
     type DecodedInteractiveAction,
 } from '../whatsapp/interactive-ids';
+import { somarPrecos } from '../utils/servico-adicional';
 import { interpretarDataDigitada } from '../whatsapp/interactive-date-parser';
 import { chaveDataEmBrasilia } from '../utils/dia-semana';
 import {
@@ -310,41 +311,51 @@ function menuEnviadoRecentemente(phone: string, agora: number): boolean {
     return false;
 }
 
-async function enviarListaServicos(
-    phone: string,
-    aviso?: string,
-): Promise<void> {
-    getInteractiveFlowStateStore().clear(phone);
-    const servicos = await servicoRepository.listarTodos();
-    if (servicos.length === 0) {
-        await sendWhatsAppText(phone, aviso ?? NO_SERVICES_TEXT);
-        return;
-    }
+type ServicoDaLista = Awaited<
+    ReturnType<typeof servicoRepository.listarTodos>
+>[number];
 
-    const incluirOutro = servicos.length > 10;
-    const servicosVisiveis = servicos.slice(0, incluirOutro ? 9 : 10);
-    const rows = servicosVisiveis.map((servico) => {
-        const preco =
-            servico.preco === null
-                ? 'a consultar'
-                : new Intl.NumberFormat('pt-BR', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                  }).format(Number(servico.preco));
-        const title = truncarNomeComReticencias(servico.nome, 24);
-        const description =
-            title === servico.nome
-                ? `R$ ${preco} · ${servico.duracaoMinutos} min`
-                : truncarCaracteres(servico.nome, 72);
-        return {
-            id: encodeInteractiveAction({
-                type: 'service',
-                serviceId: servico.id,
-            }),
-            title,
-            description,
-        };
-    });
+interface LinhaServico {
+    id: string;
+    title: string;
+    description: string;
+}
+
+function montarLinhaServico(servico: ServicoDaLista): LinhaServico {
+    const preco =
+        servico.preco === null
+            ? 'a consultar'
+            : new Intl.NumberFormat('pt-BR', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+              }).format(Number(servico.preco));
+    const title = truncarNomeComReticencias(servico.nome, 24);
+    const description =
+        title === servico.nome
+            ? `R$ ${preco} · ${servico.duracaoMinutos} min`
+            : truncarCaracteres(servico.nome, 72);
+    return {
+        id: encodeInteractiveAction({
+            type: 'service',
+            serviceId: servico.id,
+        }),
+        title,
+        description,
+    };
+}
+
+async function enviarListaDeServicos(
+    phone: string,
+    body: string,
+    servicos: ServicoDaLista[],
+    linhasExtras: LinhaServico[] = [],
+): Promise<void> {
+    const vagas = 10 - linhasExtras.length;
+    const incluirOutro = servicos.length > vagas;
+    const rows = servicos
+        .slice(0, incluirOutro ? vagas - 1 : vagas)
+        .map(montarLinhaServico);
+    rows.push(...linhasExtras);
 
     if (incluirOutro) {
         rows.push({
@@ -356,11 +367,77 @@ async function enviarListaServicos(
 
     await sendWhatsAppInteractive(phone, {
         type: 'list',
-        body: aviso ?? INTERACTIVE_MENU_BODY,
+        body,
         buttonLabel: 'Ver serviços',
         sectionTitle: 'Serviços',
         rows,
     });
+}
+
+async function enviarListaServicos(
+    phone: string,
+    aviso?: string,
+): Promise<void> {
+    getInteractiveFlowStateStore().clear(phone);
+    const servicos = await servicoRepository.listarTodos();
+    if (servicos.length === 0) {
+        await sendWhatsAppText(phone, aviso ?? NO_SERVICES_TEXT);
+        return;
+    }
+
+    const { adicional, principais } = separarOpcoesComAdicional(servicos);
+    const linhasExtras: LinhaServico[] =
+        adicional && principais.length > 0
+            ? [
+                  {
+                      id: encodeInteractiveAction({
+                          type: 'menu',
+                          action: 'sobrancelha',
+                      }),
+                      title: truncarNomeComReticencias(
+                          `Com ${adicional.nome.toLocaleLowerCase('pt-BR')}`,
+                          24,
+                      ),
+                      description: 'Feito junto, sem tempo extra',
+                  },
+              ]
+            : [];
+
+    await enviarListaDeServicos(
+        phone,
+        aviso ?? INTERACTIVE_MENU_BODY,
+        servicos,
+        linhasExtras,
+    );
+}
+
+function separarOpcoesComAdicional(servicos: ServicoDaLista[]) {
+    const adicional = servicos.find((servico) => servico.ehAdicional);
+    const principais = servicos.filter(
+        (servico) => servico.aceitaAdicional && !servico.ehAdicional,
+    );
+    return { adicional, principais };
+}
+
+async function enviarListaComAdicional(phone: string): Promise<void> {
+    getInteractiveFlowStateStore().clear(phone);
+    const { adicional, principais } = separarOpcoesComAdicional(
+        await servicoRepository.listarTodos(),
+    );
+    if (!adicional || principais.length === 0) {
+        await enviarListaServicos(phone);
+        return;
+    }
+
+    await enviarListaDeServicos(
+        phone,
+        `Escolha o serviço com ${adicional.nome.toLocaleLowerCase('pt-BR')}:`,
+        principais.map((principal) => ({
+            ...principal,
+            id: `${principal.id}.${adicional.id}`,
+            preco: somarPrecos(principal.preco, adicional),
+        })),
+    );
 }
 
 async function processarRespostaInterativa(
@@ -579,6 +656,9 @@ async function processarAcaoInterativa(
         case 'outro':
             getInteractiveFlowStateStore().clear(phone);
             await sendWhatsAppText(phone, INTERACTIVE_OTHER_SERVICE_TEXT);
+            return;
+        case 'sobrancelha':
+            await enviarListaComAdicional(phone);
             return;
     }
 }

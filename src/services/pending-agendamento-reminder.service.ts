@@ -1,4 +1,5 @@
 import { EstadoEscalonamento } from '@prisma/client';
+import { nomeDoAtendimento } from '../utils/servico-adicional';
 import { formatInTimeZone } from 'date-fns-tz';
 import {
     getPendingAgendamentoRepository,
@@ -193,9 +194,12 @@ async function enviarLembretes(
                 continue;
             }
 
+            const adicional = draftAtual.servicoAdicionalId
+                ? await buscarPorId(draftAtual.servicoAdicionalId)
+                : null;
             const textoLembrete = construirTextoLembrete(
                 draftAtual,
-                servico.nome,
+                nomeDoAtendimento(servico, adicional),
             );
             await sendWhatsAppText(telefone, textoLembrete, {
                 preservePendingAgendamento: true,

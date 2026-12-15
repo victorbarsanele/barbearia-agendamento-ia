@@ -1,3 +1,5 @@
+import { Checkbox } from '../components/ui/Checkbox';
+import { adicionalDisponivel } from '../utils/servicoAdicional';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -141,6 +143,7 @@ export function EditarAgendamentoPage() {
     const [servicos, setServicos] = useState<Servico[]>([]);
 
     const [servicoId, setServicoId] = useState('');
+    const [comAdicional, setComAdicional] = useState(false);
     const [data, setData] = useState('');
     const [horaSelecionada, setHoraSelecionada] = useState('');
     const [minutoSelecionado, setMinutoSelecionado] = useState('');
@@ -262,6 +265,9 @@ export function EditarAgendamentoPage() {
                 setAgendamento(agendamentoResponse);
                 setServicos(servicosResponse);
                 setServicoId(agendamentoResponse.servico.id);
+                setComAdicional(
+                    Boolean(agendamentoResponse.servicoAdicionalId),
+                );
                 setData(dataInicial);
                 const [horaOnly, minutoOnly] = horaInicial.split(':');
                 setHoraSelecionada(horaOnly ?? '');
@@ -313,6 +319,8 @@ export function EditarAgendamentoPage() {
         };
     }, [id]);
 
+    const adicional = adicionalDisponivel(servicos, servicoId);
+    const adicionalMarcado = comAdicional ? adicional : null;
     const podeSalvar = useMemo(() => {
         return !!agendamento && !!servicoId && !!data && !!hora && !submetendo;
     }, [agendamento, servicoId, data, hora, submetendo]);
@@ -483,6 +491,13 @@ export function EditarAgendamentoPage() {
                     : toIsoWithBrasiliaOffset(data, hora),
                 status: agendamento.status,
                 notificarCliente,
+                // Sem caixa visível e sem trocar o serviço, o backend mantém o atual.
+                ...(adicionalMarcado
+                    ? { servicoAdicionalId: adicionalMarcado.id }
+                    : agendamento.servicoAdicionalId &&
+                        (adicional || servicoId !== agendamento.servico.id)
+                      ? { servicoAdicionalId: null }
+                      : {}),
                 ...(podeOferecerPacoteCatalogo &&
                 pacotesElegiveis.some(
                     (pacote) => pacote.id === pacoteCatalogoId,
@@ -720,6 +735,20 @@ export function EditarAgendamentoPage() {
                                     ))
                                 )}
                             </select>
+                            {adicional && (
+                                <div className="mt-3">
+                                    <Checkbox
+                                        checked={comAdicional}
+                                        onChange={(marcado) => {
+                                            setOverridePendente(null);
+                                            setComAdicional(marcado);
+                                        }}
+                                    >
+                                        Com {adicional.nome} (
+                                        {formatarPreco(adicional.preco)})
+                                    </Checkbox>
+                                </div>
+                            )}
                             {pacoteAtivo && (
                                 <p className="mt-2 text-sm text-[var(--color-text-secondary)]">
                                     {saldoServicoSelecionado

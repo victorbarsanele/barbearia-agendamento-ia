@@ -41,6 +41,8 @@ export interface Agendamento {
         duracaoMinutos: number;
         preco: string;
     };
+    servicoAdicionalId?: string | null;
+    servicoAdicional?: { nome: string; preco: string | null } | null;
 }
 
 export type AgendamentoLista = Omit<Agendamento, 'cliente' | 'servico'> & {
@@ -58,6 +60,7 @@ export interface FiltrosListagemAgendamentos {
 export interface CriarAgendamentoBasePayload {
     clienteId: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     dataHoraInicio: string;
     registroRetroativo?: boolean;
     permitirForaDoExpediente?: boolean;
@@ -90,6 +93,7 @@ export class ApiError extends Error {
 export interface AtualizarAgendamentoPayload {
     clienteId: string;
     servicoId: string;
+    servicoAdicionalId?: string | null;
     dataHoraInicio: string;
     status: StatusAgendamento;
     pacoteId?: string;

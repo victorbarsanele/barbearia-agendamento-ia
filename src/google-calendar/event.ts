@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { StatusAgendamento } from '@prisma/client';
+import { nomeDoAtendimento } from '../utils/servico-adicional';
 
 export interface AgendamentoParaEvento {
     id: string;
@@ -9,6 +10,7 @@ export interface AgendamentoParaEvento {
     concluido: boolean;
     cliente: { nome: string; telefone: string };
     servico: { nome: string };
+    servicoAdicional?: { nome: string } | null;
 }
 
 export interface GoogleCalendarEvent {
@@ -32,7 +34,7 @@ export function montarEvento(
 ): GoogleCalendarEvent {
     return {
         id: gerarEventId(agendamento.id),
-        summary: `${agendamento.cliente.nome} — ${agendamento.servico.nome}`,
+        summary: `${agendamento.cliente.nome} — ${nomeDoAtendimento(agendamento.servico, agendamento.servicoAdicional)}`,
         description: [
             `Telefone: ${agendamento.cliente.telefone}`,
             `Status: ${agendamento.concluido ? 'CONCLUIDO' : agendamento.status}`,

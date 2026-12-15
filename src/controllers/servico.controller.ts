@@ -7,6 +7,8 @@ interface CriarServicoBody {
     duracaoMinutos: number;
     preco?: number | null;
     permiteExtensaoFechamento?: boolean;
+    ehAdicional?: boolean;
+    aceitaAdicional?: boolean;
 }
 
 interface AtualizarServicoBody {
@@ -14,6 +16,8 @@ interface AtualizarServicoBody {
     duracaoMinutos: number;
     preco?: number | null;
     permiteExtensaoFechamento?: boolean;
+    ehAdicional?: boolean;
+    aceitaAdicional?: boolean;
 }
 
 interface BuscarServicoPorIdParams {
