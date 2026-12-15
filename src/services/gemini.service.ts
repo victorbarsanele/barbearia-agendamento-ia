@@ -74,6 +74,10 @@ import {
     interactiveAtivoPara,
     isInteractiveServiceMenuOnMissingAtivoPara,
 } from '../whatsapp/config';
+import {
+    extrairDataPedida,
+    respostaPerguntaQualServico,
+} from '../whatsapp/interactive-service-question';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
 import { consumirContextoRemarcacao } from './lembrete-agendamento.service';
 import {
@@ -356,6 +360,7 @@ type ResultadoTurnoGemini = {
     confirmacaoBemSucedida?: boolean;
     resumoEnviado?: { mensagemCriacaoId: string };
     menuServicos?: MenuServicosSolicitado;
+    toolsChamadas?: readonly string[];
 };
 
 /**
@@ -4730,7 +4735,39 @@ function deveEnviarMenuServicosNoLugarDaPergunta(
     if (typeof servicoId === 'string' && servicoId.trim() !== '') {
         return false;
     }
-    return interactiveAtivoPara(phone).ativo;
+    return (
+        interactiveAtivoPara(phone).ativo &&
+        !getInteractiveFlowStateStore().get(phone)
+    );
+}
+
+/**
+ * O Gemini costuma perguntar "qual serviço?" em texto sem chamar a tool de
+ * horários. Como ele tem o contexto da conversa, a própria pergunta indica que
+ * o serviço é desconhecido: a lista de serviços vai no lugar dela.
+ */
+function menuNoLugarDaResposta(
+    phone: string,
+    texto: string,
+    resultado: ResultadoTurnoGemini,
+): MenuServicosSolicitado | null {
+    const toolsPermitidas = ['buscarServicos', 'buscarHorariosDisponiveis'];
+    if (
+        resultado.escalonado ||
+        resultado.confirmacaoBemSucedida ||
+        !isInteractiveServiceMenuOnMissingAtivoPara(phone) ||
+        !resultado.toolsChamadas?.every((tool) =>
+            toolsPermitidas.includes(tool),
+        ) ||
+        !respostaPerguntaQualServico(resultado.text, texto) ||
+        !interactiveAtivoPara(phone).ativo ||
+        getInteractiveFlowStateStore().get(phone)
+    ) {
+        return null;
+    }
+    return {
+        data: extrairDataPedida(texto, chaveDataEmBrasilia(new Date())),
+    };
 }
 
 async function executeToolCall(
@@ -5167,6 +5204,7 @@ async function runGeminiFunctionCalling(
             usouTool,
             escalonado: false,
             confirmacaoBemSucedida,
+            toolsChamadas,
             ...(resumoEnviado && finalText.includes(resumoEnviado.resumo)
                 ? {
                       resumoEnviado: {
@@ -5421,12 +5459,17 @@ export async function processarMensagemWhatsapp(
                 horizonteTurno,
                 contextoUso,
             );
-            if (resultado.menuServicos) {
+            const menuServicos =
+                resultado.menuServicos ??
+                (rascunhoNoInicio === null
+                    ? menuNoLugarDaResposta(phone, texto, resultado)
+                    : null);
+            if (menuServicos) {
                 return registrarMenuServicosEnviado(
                     remoteJid,
                     phone,
                     texto,
-                    resultado.menuServicos,
+                    menuServicos,
                 );
             }
             await responderMensagemGemini(remoteJid, phone, texto, resultado);

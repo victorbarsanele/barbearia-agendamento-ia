@@ -203,4 +203,74 @@ describe('gemini.service: menu de serviços quando falta o serviço', () => {
         // o que importa aqui é que o sinal de menu não foi emitido.
         expect(resultado).toBeUndefined();
     }, 20_000);
+
+    function respostaEmTexto(text: string) {
+        mocks.generateContent.mockResolvedValueOnce({ functionCalls: [], text });
+    }
+
+    const PERGUNTA = 'Para verificar, qual serviço você deseja realizar?';
+
+    it('troca a pergunta "qual serviço" pelo menu, com o dia citado', async () => {
+        respostaEmTexto(PERGUNTA);
+
+        const resultado = await gemini.processarMensagemWhatsapp(
+            TELEFONE_CLIENTE,
+            'tem vaga sexta?',
+        );
+
+        expect(resultado).toEqual({ menuServicos: { data: '2026-12-18' } });
+        expect(mensagensEnviadas()).toHaveLength(0);
+    }, 20_000);
+
+    it('com serviço já escolhido no fluxo, mantém o texto', async () => {
+        const store = await import('./interactive-flow-state.store');
+        store
+            .getInteractiveFlowStateStore()
+            .set('5511999999999', { serviceId: 'c123', etapa: 'dia' });
+        respostaEmTexto(PERGUNTA);
+
+        const resultado = await gemini.processarMensagemWhatsapp(
+            TELEFONE_CLIENTE,
+            'tem vaga sexta?',
+        );
+
+        expect(resultado).toBeUndefined();
+        expect(mensagensEnviadas()).toHaveLength(1);
+    }, 20_000);
+
+    it('resposta que não pergunta o serviço segue em texto', async () => {
+        respostaEmTexto('Temos vaga sexta às 18h para o corte.');
+
+        const resultado = await gemini.processarMensagemWhatsapp(
+            TELEFONE_CLIENTE,
+            'tem vaga sexta?',
+        );
+
+        expect(resultado).toBeUndefined();
+        expect(mensagensEnviadas()).toHaveLength(1);
+    }, 20_000);
+
+    it.each([
+        ['fora da allowlist', '5519997916667', undefined],
+        ['allowlist sem entrada válida', 'abc', undefined],
+        ['na allowlist', '5511999999999', { menuServicos: { data: null } }],
+    ])(
+        'allowlist própria: %s',
+        async (_nome, allowlist, esperado) => {
+            vi.stubEnv(
+                'WHATSAPP_INTERACTIVE_SERVICE_MENU_ON_MISSING_ALLOWLIST',
+                allowlist,
+            );
+            respostaEmTexto(PERGUNTA);
+
+            const resultado = await gemini.processarMensagemWhatsapp(
+                TELEFONE_CLIENTE,
+                'tem vaga?',
+            );
+
+            expect(resultado).toEqual(esperado);
+        },
+        20_000,
+    );
+
 });
