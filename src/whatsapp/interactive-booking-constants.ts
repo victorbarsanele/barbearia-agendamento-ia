@@ -56,3 +56,10 @@ export const MY_APPOINTMENTS_CANCEL_TITLE = 'Desmarcar';
 export const MY_APPOINTMENTS_CONFIRM_TITLE = 'Sim, desmarcar';
 export const MY_APPOINTMENTS_KEEP_TITLE = 'Manter horário';
 export const MY_APPOINTMENTS_BOOK_TITLE = 'Agendar';
+export const RESCHEDULE_TITLE = 'Reagendar';
+export const RESCHEDULE_CONFIRM_TITLE = 'Confirmar troca';
+export const RESCHEDULE_OTHER_SLOT_TITLE = 'Outro horário';
+export const RESCHEDULE_FAILED_TEXT =
+    'Não consegui trocar o horário agora. Tente de novo em instantes ou escreva o que você precisa.';
+export const RESCHEDULE_REFUSED_TEXT =
+    'Esse novo horário não está mais disponível. Seu horário atual continua valendo.';

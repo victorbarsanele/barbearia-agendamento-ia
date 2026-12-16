@@ -22,6 +22,7 @@ vi.mock('@google/genai', () => ({
 vi.mock('../repositories/agendamento.repository', () => ({
     listarTodos: vi.fn(),
     listarAgendamentosAtivosNaJanela: vi.fn(),
+    buscarPorId: vi.fn(),
 }));
 
 vi.mock('../repositories/bloqueio.repository', () => ({
@@ -72,8 +73,10 @@ import * as pacoteRepository from '../repositories/pacote.repository';
 import { InMemoryPendingAgendamentoRepository } from '../repositories/pending-agendamento.repository';
 import * as agendamentoService from './agendamento.service';
 import { listarPeriodosBloqueados } from '../utils/periodos-bloqueados';
+import { getInteractiveFlowStateStore } from './interactive-flow-state.store';
 import {
     calcularDiasDisponiveisInterativos,
+    calcularHorariosDiaInterativo,
     __testables,
     addToHistory,
     classificarMidiaComprovante,
@@ -1494,6 +1497,55 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
             sucesso: true,
             mensagem: 'Agendamento reagendado com sucesso.',
         });
+    });
+
+    it('durante a troca por botão, altera o agendamento escolhido e não o mais próximo', async () => {
+        const segundo = {
+            ...agendamentoAtivoProximo,
+            id: 'agendamento-2',
+            dataHoraInicio: new Date('2026-07-24T10:00:00-03:00'),
+            dataHoraFim: new Date('2026-07-24T10:30:00-03:00'),
+        };
+        vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([
+            agendamentoAtivoProximo,
+            segundo,
+        ]);
+        vi.mocked(agendamentoService.atualizar).mockResolvedValue(segundo);
+        getInteractiveFlowStateStore().set('5511999999999', {
+            serviceId: 'r~agendamento-2',
+            etapa: 'confirmacao_troca',
+        });
+
+        await __testables.atualizarAgendamentoTool('5511999999999', {
+            dataHoraInicio: '2026-07-24T11:00:00',
+        });
+
+        expect(agendamentoService.atualizar).toHaveBeenCalledOnce();
+        expect(agendamentoService.atualizar).toHaveBeenCalledWith(
+            'agendamento-2',
+            expect.objectContaining({
+                dataHoraInicio: '2026-07-24T11:00:00-03:00',
+            }),
+        );
+        expect(getInteractiveFlowStateStore().get('5511999999999')).toBeNull();
+    });
+
+    it('durante a troca, recusa se o agendamento escolhido não está mais ativo', async () => {
+        vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([
+            agendamentoAtivoProximo,
+        ]);
+        getInteractiveFlowStateStore().set('5511999999999', {
+            serviceId: 'r~agendamento-2',
+            etapa: 'confirmacao_troca',
+        });
+
+        const resultado = await __testables.atualizarAgendamentoTool(
+            '5511999999999',
+            { dataHoraInicio: '2026-07-24T11:00:00' },
+        );
+
+        expect(resultado.sucesso).toBe(false);
+        expect(agendamentoService.atualizar).not.toHaveBeenCalled();
     });
 
     it('reagendamento mantém o serviço original quando servicoId não é informado', async () => {
@@ -3389,6 +3441,95 @@ describe('gemini.service classificação de comprovante', () => {
             classificarMidiaComprovante(Buffer.from('img'), 'image/png'),
         ).resolves.toEqual({ ok: false });
         expect(JSON.stringify(errorLog.mock.calls)).not.toContain('sig=secret');
+    });
+});
+
+describe('disponibilidade na troca de horário', () => {
+    // 60 min às 15:30; outro cliente ocupa 17:30.
+    const emTroca = {
+        ...agendamentoAtivoProximo,
+        servicoId: servicoSessentaMinutos.id,
+        servico: servicoSessentaMinutos,
+        dataHoraInicio: new Date('2026-07-22T15:30:00-03:00'),
+        dataHoraFim: new Date('2026-07-22T16:30:00-03:00'),
+    };
+    const deOutro = {
+        ...agendamentoAtivoProximo,
+        id: 'agendamento-outro',
+        dataHoraInicio: new Date('2026-07-22T17:30:00-03:00'),
+        dataHoraFim: new Date('2026-07-22T18:00:00-03:00'),
+    };
+
+    beforeEach(() => {
+        vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([
+            emTroca,
+            deOutro,
+        ]);
+        vi.mocked(agendamentoRepository.buscarPorId).mockResolvedValue(
+            emTroca as never,
+        );
+        vi.mocked(servicoRepository.listarTodos).mockResolvedValue([
+            servicoSessentaMinutos,
+        ]);
+        vi.mocked(bloqueioRepository.listarTodos).mockResolvedValue([]);
+        vi.spyOn(console, 'info').mockImplementation(() => {});
+    });
+
+    it('libera horários que se sobrepõem ao próprio agendamento, menos o atual', async () => {
+        const { horarios, servico } = await calcularHorariosDiaInterativo(
+            'r~agendamento-1',
+            '2026-07-22',
+        );
+
+        expect(servico).toMatchObject({
+            id: 'r~agendamento-1',
+            nome: servicoSessentaMinutos.nome,
+        });
+        expect(horarios).toEqual(expect.arrayContaining(['15:00', '16:00']));
+        expect(horarios).not.toContain('15:30');
+        expect(horarios).not.toContain('17:00');
+        expect(horarios).not.toContain('17:30');
+    });
+
+    it('para agendamento novo, o horário continua ocupado', async () => {
+        const { horarios } = await calcularHorariosDiaInterativo(
+            servicoSessentaMinutos.id,
+            '2026-07-22',
+        );
+
+        for (const horario of ['15:00', '15:30', '16:00', '17:00']) {
+            expect(horarios).not.toContain(horario);
+        }
+    });
+
+    it('a revalidação ignora o próprio agendamento', async () => {
+        await __testables.revalidarHorarioInterativo(
+            'r~agendamento-1',
+            '2026-07-22',
+            '16:00',
+        );
+
+        expect(agendamentoService.validarDisponibilidade).toHaveBeenCalledWith(
+            '2026-07-22T16:00:00-03:00',
+            60,
+            false,
+            false,
+            'GEMINI',
+            undefined,
+            false,
+            'agendamento-1',
+        );
+    });
+
+    it('agendamento cancelado não gera lista', async () => {
+        vi.mocked(agendamentoRepository.buscarPorId).mockResolvedValue({
+            ...emTroca,
+            status: StatusAgendamento.CANCELADO,
+        } as never);
+
+        await expect(
+            calcularHorariosDiaInterativo('r~agendamento-1', '2026-07-22'),
+        ).resolves.toMatchObject({ servico: null, horarios: [] });
     });
 });
 

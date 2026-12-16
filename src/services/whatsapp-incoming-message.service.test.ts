@@ -40,6 +40,9 @@ const interactiveMocks = vi.hoisted(() => ({
 const meusHorariosMocks = vi.hoisted(() => ({
     enviar: vi.fn(),
     processar: vi.fn(),
+    confirmarTroca: vi.fn(),
+    perguntarTroca: vi.fn(),
+    validarTroca: vi.fn(),
 }));
 const MockAudioQueueFullError = vi.hoisted(
     () =>
@@ -68,6 +71,9 @@ vi.mock('./gemini.service', () => ({
 vi.mock('./interactive-my-appointments.service', () => ({
     enviarMeusHorarios: meusHorariosMocks.enviar,
     processarAcaoMeusHorarios: meusHorariosMocks.processar,
+    confirmarTroca: meusHorariosMocks.confirmarTroca,
+    perguntarTroca: meusHorariosMocks.perguntarTroca,
+    validarTroca: meusHorariosMocks.validarTroca,
 }));
 
 vi.mock('../repositories/agendamento.repository', () => ({
@@ -184,6 +190,10 @@ beforeEach(() => {
     vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
     vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', '');
     vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ALLOWLIST', '');
+    meusHorariosMocks.validarTroca.mockResolvedValue(true);
+    meusHorariosMocks.confirmarTroca.mockResolvedValue('respondido');
     vi.mocked(escalarParaHumano).mockResolvedValue();
     vi.mocked(obterEstadoEscalonamento).mockResolvedValue(null);
     vi.mocked(processarMensagemWhatsapp).mockResolvedValue();
@@ -225,6 +235,176 @@ beforeEach(() => {
     pendingRepository = new InMemoryPendingAgendamentoRepository();
     setPendingAgendamentoRepository(pendingRepository);
     setInteractiveFlowStateStore(new InMemoryInteractiveFlowStateStore());
+});
+
+describe('reschedule by buttons', () => {
+    const token = 'r~ag1';
+    const servicoDaTroca = criarServico({ id: token, nome: 'Corte social' });
+
+    beforeEach(() => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED', 'true');
+        vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: servicoDaTroca as never,
+            dias: [
+                {
+                    data: '2026-12-15',
+                    diaSemana: 'terça-feira',
+                    quantidadeHorarios: 2,
+                },
+            ],
+        });
+        interactiveMocks.calcularHorariosDia.mockResolvedValue({
+            status: 'ok',
+            servico: servicoDaTroca,
+            data: '2026-12-15',
+            horarios: ['10:00'],
+        });
+    });
+
+    it('starts with the day list bound to the appointment', async () => {
+        await processarMensagemRecebida(criarReplyInterativo('rea:ag1'));
+
+        expect(meusHorariosMocks.validarTroca).toHaveBeenCalledWith(
+            phone,
+            'ag1',
+        );
+        expect(interactiveMocks.send).toHaveBeenCalledWith(
+            phone,
+            expect.objectContaining({
+                rows: expect.arrayContaining([
+                    expect.objectContaining({ id: 'dia:r~ag1:20261215' }),
+                ]),
+            }),
+        );
+    });
+
+    it('asks to confirm the chosen slot instead of creating a booking', async () => {
+        vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', 'true');
+        interactiveMocks.revalidarHorario.mockResolvedValue({
+            status: 'ok',
+            servico: servicoDaTroca,
+            data: '2026-12-15',
+            horarios: ['10:00'],
+            resultadoValidacao: 'disponivel',
+            horarioDisponivel: true,
+        });
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('hor:r~ag1:202612151000'),
+        );
+
+        expect(meusHorariosMocks.perguntarTroca).toHaveBeenCalledWith(
+            phone,
+            'ag1',
+            '2026-12-15',
+            '10:00',
+        );
+        expect(interactiveMocks.deterministicSummary).not.toHaveBeenCalled();
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        'rea:ag1',
+        'svc:r~ag1',
+        'dia:r~ag1:20261215',
+        'dia:outra:r~ag1',
+        'dmais:r~ag1:20261215',
+        'per:r~ag1:20261215:m',
+        'mais:r~ag1:20261215:a:8',
+        'hor:r~ag1:202612151000',
+    ])('stops %s when the appointment is not valid for the phone', async (id) => {
+        meusHorariosMocks.validarTroca.mockResolvedValue(false);
+
+        await processarMensagemRecebida(criarReplyInterativo(id));
+
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+        expect(interactiveMocks.calcularHorariosDia).not.toHaveBeenCalled();
+        expect(interactiveMocks.revalidarHorario).not.toHaveBeenCalled();
+        expect(meusHorariosMocks.perguntarTroca).not.toHaveBeenCalled();
+    });
+
+    it.each(['rea:ag1', 'dia:r~ag1:20261215', 'rok:ag1:202612121530:202612151000'])(
+        'refuses %s when the flag is off',
+        async (id) => {
+            vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED', '');
+
+            await processarMensagemRecebida(criarReplyInterativo(id));
+
+            expect(meusHorariosMocks.confirmarTroca).not.toHaveBeenCalled();
+            expect(interactiveMocks.send).not.toHaveBeenCalled();
+            expect(sendWhatsAppText).toHaveBeenCalledWith(
+                phone,
+                expect.stringContaining('não está mais disponível'),
+            );
+        },
+    );
+
+    it('shows the day again when the new slot is refused', async () => {
+        meusHorariosMocks.confirmarTroca.mockResolvedValue('recusado');
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('rok:ag1:202612121530:202612151000'),
+        );
+
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Seu horário atual continua valendo'),
+        );
+        expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledWith(
+            token,
+            '2026-12-15',
+        );
+        expect(interactiveMocks.send).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a typed date inside the reschedule', async () => {
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId: token,
+            etapa: 'data_digitada',
+        });
+
+        await processarMensagemRecebida(criarMensagem('31/12/2099'));
+
+        expect(meusHorariosMocks.validarTroca).toHaveBeenCalledWith(
+            phone,
+            'ag1',
+        );
+        expect(interactiveMocks.calcularHorariosDia).toHaveBeenCalledWith(
+            token,
+            '2099-12-31',
+        );
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('abandons the reschedule when the client goes back to the menu', async () => {
+        // Outro telefone: o menu inicial tem cooldown em memória por número.
+        const outroTelefone = '5511977777777';
+        getInteractiveFlowStateStore().set(outroTelefone, {
+            serviceId: token,
+            etapa: 'dia',
+        });
+
+        await processarMensagemRecebida({
+            ...criarMensagem('oi'),
+            phone: outroTelefone,
+        });
+
+        expect(getInteractiveFlowStateStore().get(outroTelefone)).toBeNull();
+    });
+
+    it('ignores reschedule buttons while a human is handling the chat', async () => {
+        vi.mocked(obterEstadoEscalonamento).mockResolvedValue({
+            estado: 'HUMANO_ATIVO',
+        } as never);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('rok:ag1:202612121530:202612151000'),
+        );
+
+        expect(meusHorariosMocks.confirmarTroca).not.toHaveBeenCalled();
+    });
 });
 
 describe('interactive deterministic slot selection', () => {

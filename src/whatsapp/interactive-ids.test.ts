@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+    agendamentoDaTroca,
     decodeInteractiveAction,
     encodeInteractiveAction,
+    selecaoDeTroca,
 } from './interactive-ids';
 
 describe('interactive action IDs', () => {
@@ -56,6 +58,49 @@ describe('interactive action IDs', () => {
             'cok:c123abc:202612121530',
         ],
         [{ type: 'cancel-keep', appointmentId: 'c123abc' }, 'cno:c123abc'],
+        [{ type: 'reschedule-start', appointmentId: 'c123' }, 'rea:c123'],
+        [
+            {
+                type: 'reschedule-confirm',
+                appointmentId: 'c123',
+                from: '202612121530',
+                to: '202612151000',
+            },
+            'rok:c123:202612121530:202612151000',
+        ],
+        [{ type: 'service', serviceId: 'r~c123' }, 'svc:r~c123'],
+        [
+            { type: 'day', serviceId: 'r~c123', date: '20261215' },
+            'dia:r~c123:20261215',
+        ],
+        [{ type: 'other-date', serviceId: 'r~c123' }, 'dia:outra:r~c123'],
+        [
+            { type: 'days-more', serviceId: 'r~c123', date: '20261215' },
+            'dmais:r~c123:20261215',
+        ],
+        [
+            {
+                type: 'period',
+                serviceId: 'r~c123',
+                date: '20261215',
+                period: 'm',
+            },
+            'per:r~c123:20261215:m',
+        ],
+        [
+            {
+                type: 'more',
+                serviceId: 'r~c123',
+                date: '20261215',
+                period: 'a',
+                offset: 8,
+            },
+            'mais:r~c123:20261215:a:8',
+        ],
+        [
+            { type: 'slot', serviceId: 'r~c123', dateTime: '202612151000' },
+            'hor:r~c123:202612151000',
+        ],
     ] as const)('round-trips %s', (action, encoded) => {
         expect(encodeInteractiveAction(action)).toBe(encoded);
         expect(decodeInteractiveAction(encoded)).toEqual(action);
@@ -98,6 +143,16 @@ describe('interactive action IDs', () => {
         'cok:c123:202602301200',
         'cok:c123:202612121530:extra',
         'cno:c1.c2',
+        'rea:',
+        'rea:c123:extra',
+        'rok:c123:202612121530',
+        'rok:c123:202612121530:202602301000',
+        'rok:c123:202602301000:202612121530',
+        'rok:c123:202612121530:202612151000:extra',
+        'svc:r~',
+        'svc:r~c1.c2',
+        'svc:c1~c2',
+        `rea:${'a'.repeat(197)}`,
         `can:${'a'.repeat(197)}`,
         'menu:agendar'.padEnd(201, 'x'),
         null,
@@ -105,6 +160,12 @@ describe('interactive action IDs', () => {
     ])('rejects invalid ID %s without throwing', (id) => {
         expect(() => decodeInteractiveAction(id)).not.toThrow();
         expect(decodeInteractiveAction(id)).toBeNull();
+    });
+
+    it('reads the appointment only from a reschedule selection', () => {
+        expect(agendamentoDaTroca(selecaoDeTroca('c123'))).toBe('c123');
+        expect(agendamentoDaTroca('c123')).toBeNull();
+        expect(agendamentoDaTroca('c1.c2')).toBeNull();
     });
 
     it('rejects invalid service IDs during encoding', () => {

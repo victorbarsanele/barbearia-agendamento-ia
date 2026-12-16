@@ -44,7 +44,10 @@ import {
     nomeDoAtendimento,
     somarPrecos,
 } from '../utils/servico-adicional';
-import { separarSelecao } from '../whatsapp/interactive-ids';
+import {
+    agendamentoDaTroca,
+    separarSelecao,
+} from '../whatsapp/interactive-ids';
 import * as configuracaoAgendaRepository from '../repositories/configuracaoAgenda.repository';
 import * as agendamentoService from './agendamento.service';
 import {
@@ -234,6 +237,8 @@ type DadosDisponibilidade = {
         ReturnType<typeof getAgendamentoConfig>,
         'minAntecedenciaMinutos' | 'ofertaFolgaMinutos'
     >;
+    /** Na troca de horário, o início atual do agendamento: livre, mas não ofertado. */
+    inicioAtual?: Date;
 };
 type ResultadoCalculoDisponibilidadeComDados =
     ResultadoCalculoDisponibilidade & {
@@ -2068,6 +2073,7 @@ function calcularHorariosDisponiveisParaData(
     bloqueios: BloqueiosDisponibilidade,
     agora: Date,
     configuracaoAntecedencia: DadosDisponibilidade['configuracaoAntecedencia'],
+    inicioAtual?: Date,
 ): ResultadoCalculoDisponibilidade {
     const horario = obterHorarioFuncionamento(configuracao, date);
     if (!horario) {
@@ -2123,7 +2129,8 @@ function calcularHorariosDisponiveisParaData(
                 slotEndDate,
                 servico.permiteExtensaoFechamento,
             ) ||
-            slotStartDate.getTime() < earliestAllowedStart.getTime()
+            slotStartDate.getTime() < earliestAllowedStart.getTime() ||
+            slotStartDate.getTime() === inicioAtual?.getTime()
         ) {
             continue;
         }
@@ -2201,8 +2208,28 @@ interface SnapshotDisponibilidadeNaJanela {
 /**
  * Serviço de uma seleção interativa. Com adicional, devolve o principal com
  * nome e preço compostos, mantendo a seleção como id e a duração do principal.
+ * Na troca de horário, o serviço é o do próprio agendamento.
  */
 async function buscarSelecao(selecao: string): Promise<Servico | null> {
+    const agendamentoId = agendamentoDaTroca(selecao);
+    if (agendamentoId) {
+        const agendamento =
+            await agendamentoRepository.buscarPorId(agendamentoId);
+        if (
+            !agendamento ||
+            agendamento.status === StatusAgendamento.CANCELADO
+        ) {
+            return null;
+        }
+        return {
+            ...agendamento.servico,
+            id: selecao,
+            nome: nomeDoAtendimento(
+                agendamento.servico,
+                agendamento.servicoAdicional,
+            ),
+        };
+    }
     const { servicoId, servicoAdicionalId } = separarSelecao(selecao);
     const principal = await servicoRepository.buscarPorId(servicoId);
     if (!principal || !servicoAdicionalId) return principal;
@@ -2244,12 +2271,19 @@ async function carregarSnapshotDisponibilidadeNaJanela(
     ]);
     const { minAntecedenciaMinutos, ofertaFolgaMinutos } =
         getAgendamentoConfig();
+    const agendamentoId = agendamentoDaTroca(servicoId);
+    const emTroca = agendamentoId
+        ? agendamentos.find((item) => item.id === agendamentoId)
+        : undefined;
 
     return {
         configuracao,
         servico,
         dados: {
-            agendamentos,
+            agendamentos: emTroca
+                ? agendamentos.filter((item) => item !== emTroca)
+                : agendamentos,
+            ...(emTroca ? { inicioAtual: emTroca.dataHoraInicio } : {}),
             bloqueios,
             agora,
             configuracaoAntecedencia: {
@@ -2328,6 +2362,7 @@ function buscarProximasDatasDisponiveisPuro(
             dados.bloqueios,
             dados.agora,
             dados.configuracaoAntecedencia,
+            dados.inicioAtual,
         );
         if (resultado.horarios.length === 0) {
             continue;
@@ -2503,6 +2538,7 @@ export function calcularHorariosDoDiaPuro(
         dados.bloqueios,
         dados.agora,
         dados.configuracaoAntecedencia,
+        dados.inicioAtual,
     ).horarios;
 }
 
@@ -2608,6 +2644,15 @@ export async function revalidarHorarioInterativo(
         };
     }
 
+    const agendamentoId = agendamentoDaTroca(servicoId);
+    // Na troca, o próprio agendamento não conta como conflito.
+    const argsTroca: [
+        clienteId?: string,
+        permitirForaDoExpediente?: boolean,
+        ignorarAgendamentoId?: string,
+    ] = agendamentoId
+        ? [undefined, false, agendamentoId]
+        : [];
     try {
         await agendamentoService.validarDisponibilidade(
             normalizeDateTimeInput(`${data}T${horario}:00`),
@@ -2615,6 +2660,7 @@ export async function revalidarHorarioInterativo(
             resultado.servico.permiteExtensaoFechamento,
             false,
             'GEMINI',
+            ...argsTroca,
         );
         return {
             ...resultado,
@@ -3399,6 +3445,8 @@ const DESCRICAO_ETAPA_FLUXO_INTERATIVO: Record<
         'botões de período (manhã, tarde, noite) enviados para a data, aguardando o cliente escolher o período',
     horario:
         'lista de horários enviada para a data, aguardando o cliente escolher o horário',
+    confirmacao_troca:
+        'o cliente escolheu o novo horário e foi perguntado se confirma a troca, aguardando a confirmação',
 };
 const DESCRICAO_PERIODO_FLUXO_INTERATIVO = {
     m: 'manhã',
@@ -3407,9 +3455,34 @@ const DESCRICAO_PERIODO_FLUXO_INTERATIVO = {
     a: 'dia todo',
 } as const;
 
+async function construirContextoTroca(
+    agendamentoId: string,
+    estado: EstadoFluxoInterativo,
+): Promise<string | undefined> {
+    const agendamento = await agendamentoRepository.buscarPorId(agendamentoId);
+    if (!agendamento || agendamento.status === StatusAgendamento.CANCELADO) {
+        return undefined;
+    }
+    const nome = nomeDoAtendimento(
+        agendamento.servico,
+        agendamento.servicoAdicional,
+    );
+    const atual = formatarDataComDiaDaSemana(
+        new Date(agendamento.dataHoraInicio),
+    );
+    const data = estado.data
+        ? `; data em escolha: ${nomeDiaDaSemana(diaDaSemanaEmBrasilia(estado.data))} ${formatarChaveData(estado.data)} (${estado.data})`
+        : '';
+    return `Contexto do fluxo interativo em andamento (listas e botões enviados pelo backend): o cliente está TROCANDO o horário de um agendamento que já existe, ${nome}, ${atual} (servicoId="${agendamento.servicoId}"); etapa: ${DESCRICAO_ETAPA_FLUXO_INTERATIVO[estado.etapa]}${data}. Não é um agendamento novo: não chame prepararAgendamento para isso. Para concluir a troca, chame atualizarAgendamento com o novo horário depois da confirmação explícita do cliente; enquanto este contexto existir, essa tool altera exatamente este agendamento. Se o cliente quiser mudar outro agendamento, peça que ele abra "Meus horários" e escolha o outro. Não pergunte o serviço de novo. Se o cliente pedir outra coisa, o pedido novo prevalece.`;
+}
+
 async function construirContextoFluxoInterativo(
     estado: EstadoFluxoInterativo,
 ): Promise<string | undefined> {
+    const agendamentoId = agendamentoDaTroca(estado.serviceId);
+    if (agendamentoId) {
+        return construirContextoTroca(agendamentoId, estado);
+    }
     const selecao = separarSelecao(estado.serviceId);
     const { servico } = await resolverServico(selecao.servicoId);
     if (!servico) return undefined;
@@ -4459,8 +4532,25 @@ async function atualizarAgendamentoTool(
         };
     }
 
-    const agendamentoAtivo =
-        await buscarAgendamentoAtivoMaisProximoPorTelefone(telefoneContexto);
+    // Durante uma troca iniciada por botão, o alvo é o agendamento escolhido pelo cliente.
+    const estadoFluxo = getInteractiveFlowStateStore().get(telefoneContexto);
+    const emTrocaId = estadoFluxo
+        ? agendamentoDaTroca(estadoFluxo.serviceId)
+        : null;
+    const agendamentoAtivo = emTrocaId
+        ? (
+              await buscarAgendamentosAtivosFuturosPorTelefone(telefoneContexto)
+          ).find((item) => item.id === emTrocaId)
+        : await buscarAgendamentoAtivoMaisProximoPorTelefone(telefoneContexto);
+
+    if (!agendamentoAtivo && emTrocaId) {
+        getInteractiveFlowStateStore().clear(telefoneContexto);
+        return {
+            sucesso: false,
+            mensagem:
+                'O agendamento que estava sendo trocado não está mais ativo. Consulte os agendamentos e pergunte ao cliente qual deseja mudar.',
+        };
+    }
 
     if (!agendamentoAtivo) {
         return {
@@ -4513,6 +4603,9 @@ async function atualizarAgendamentoTool(
                 origem: 'GEMINI',
             },
         );
+        if (emTrocaId) {
+            getInteractiveFlowStateStore().clear(telefoneContexto);
+        }
 
         return {
             sucesso: true,

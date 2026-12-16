@@ -11,7 +11,15 @@ export type AppointmentInteractiveAction =
     | { type: 'cancel-ask'; appointmentId: string }
     /** `dateTime` (YYYYMMDDHHmm) é o horário que o cliente viu ao confirmar. */
     | { type: 'cancel-confirm'; appointmentId: string; dateTime: string }
-    | { type: 'cancel-keep'; appointmentId: string };
+    | { type: 'cancel-keep'; appointmentId: string }
+    | { type: 'reschedule-start'; appointmentId: string }
+    /** `from` é o horário atual que o cliente viu; `to`, o escolhido (YYYYMMDDHHmm). */
+    | {
+          type: 'reschedule-confirm';
+          appointmentId: string;
+          from: string;
+          to: string;
+      };
 
 export type DecodedInteractiveAction =
     | AppointmentInteractiveAction
@@ -37,8 +45,10 @@ export type DecodedInteractiveAction =
       };
 
 const MAX_INTERACTIVE_ID_LENGTH = 200;
-/** "<principal>" ou "<principal>.<adicional>". */
-const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/u;
+/** "<principal>", "<principal>.<adicional>" ou "r~<agendamentoId>" (troca de horário). */
+const SERVICE_ID_PATTERN =
+    /^(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?|r~[A-Za-z0-9_-]+)$/u;
+const PREFIXO_TROCA = 'r~';
 const MENU_ACTIONS = new Set<InteractiveMenuAction>([
     'agendar',
     'meus',
@@ -55,6 +65,8 @@ const APPOINTMENT_PREFIXES = {
     'cancel-ask': 'can:',
     'cancel-confirm': 'cok:',
     'cancel-keep': 'cno:',
+    'reschedule-start': 'rea:',
+    'reschedule-confirm': 'rok:',
 } as const;
 
 export function isAppointmentAction(
@@ -65,7 +77,11 @@ export function isAppointmentAction(
 
 function encodeAppointmentAction(action: AppointmentInteractiveAction): string {
     const suffix =
-        action.type === 'cancel-confirm' ? `:${action.dateTime}` : '';
+        action.type === 'cancel-confirm'
+            ? `:${action.dateTime}`
+            : action.type === 'reschedule-confirm'
+              ? `:${action.from}:${action.to}`
+              : '';
     const encoded = `${APPOINTMENT_PREFIXES[action.type]}${action.appointmentId}${suffix}`;
     if (decodeAppointmentAction(encoded) === null) {
         throw new Error('ID de agendamento interativo inválido.');
@@ -85,7 +101,7 @@ function decodeAppointmentAction(
         return null;
     }
     const parts = value.slice(APPOINTMENT_PREFIXES[type].length).split(':');
-    const [appointmentId, dateTime] = parts;
+    const [appointmentId, dateTime, newDateTime] = parts;
     if (!APPOINTMENT_ID_PATTERN.test(appointmentId)) {
         return null;
     }
@@ -94,7 +110,28 @@ function decodeAppointmentAction(
             ? { type, appointmentId, dateTime }
             : null;
     }
+    if (type === 'reschedule-confirm') {
+        return parts.length === 3 &&
+            validDateTime(dateTime) &&
+            validDateTime(newDateTime)
+            ? { type, appointmentId, from: dateTime, to: newDateTime }
+            : null;
+    }
     return parts.length === 1 ? { type, appointmentId } : null;
+}
+
+/**
+ * Na troca de horário, as listas de dia e horário levam esta seleção no lugar do
+ * serviço: o serviço vem do agendamento, que não conta como ocupado.
+ */
+export function selecaoDeTroca(agendamentoId: string): string {
+    return `${PREFIXO_TROCA}${agendamentoId}`;
+}
+
+export function agendamentoDaTroca(selecao: string): string | null {
+    return selecao.startsWith(PREFIXO_TROCA)
+        ? selecao.slice(PREFIXO_TROCA.length)
+        : null;
 }
 
 export function separarSelecao(selecao: string): {

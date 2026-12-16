@@ -75,6 +75,21 @@ export function isInteractiveMyAppointmentsAtivoPara(
     );
 }
 
+/**
+ * Botão "Reagendar" em "Meus horários". Desligada por padrão e separada, porque
+ * a flag de "Meus horários", que esta exige, já está em produção.
+ */
+export function isInteractiveRescheduleAtivoPara(telefone: string): boolean {
+    return (
+        process.env.WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED === 'true' &&
+        isInteractiveMyAppointmentsAtivoPara(telefone) &&
+        telefoneNaAllowlistDaFlag(
+            process.env.WHATSAPP_INTERACTIVE_RESCHEDULE_ALLOWLIST,
+            telefone,
+        )
+    );
+}
+
 export interface WhatsAppInteractiveDecision {
     ativo: boolean;
     motivo: 'desativado' | 'todos' | 'allowlist' | 'fora_da_allowlist';

@@ -4,6 +4,7 @@ import type { InteractiveButtons, InteractiveList } from '../whatsapp/types';
 const mocks = vi.hoisted(() => ({
     buscar: vi.fn(),
     cancelar: vi.fn(),
+    atualizar: vi.fn(),
     enviarInterativa: vi.fn(),
     enviarTexto: vi.fn(),
     addToHistory: vi.fn(),
@@ -17,14 +18,26 @@ vi.mock('./gemini.service', () => ({
     formatarDataComDiaDaSemana: (date: Date) => `<${date.toISOString()}>`,
     sendWhatsAppText: mocks.enviarTexto,
 }));
-vi.mock('./agendamento.service', () => ({ cancelar: mocks.cancelar }));
+vi.mock('./agendamento.service', () => ({
+    atualizar: mocks.atualizar,
+    cancelar: mocks.cancelar,
+}));
 vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
     sendWhatsAppInteractive: mocks.enviarInterativa,
 }));
 
+import { AppError } from '../lib/app-error';
 import {
+    InMemoryInteractiveFlowStateStore,
+    getInteractiveFlowStateStore,
+    setInteractiveFlowStateStore,
+} from './interactive-flow-state.store';
+import {
+    confirmarTroca,
     enviarMeusHorarios,
+    perguntarTroca,
     processarAcaoMeusHorarios,
+    validarTroca,
 } from './interactive-my-appointments.service';
 
 const phone = '5511999999999';
@@ -32,6 +45,8 @@ const phone = '5511999999999';
 function agendamento(overrides: Record<string, unknown> = {}) {
     return {
         id: 'ag1',
+        clienteId: 'cli1',
+        servicoId: 'svc1',
         status: 'AGENDADO',
         concluido: false,
         // 15:30 em Brasília, sábado.
@@ -54,6 +69,9 @@ const confirmar = {
 
 beforeEach(() => {
     vi.resetAllMocks();
+    vi.unstubAllEnvs();
+    vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED', '');
+    setInteractiveFlowStateStore(new InMemoryInteractiveFlowStateStore());
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     mocks.buscar.mockResolvedValue([agendamento()]);
@@ -250,5 +268,124 @@ describe('processarAcaoMeusHorarios', () => {
         expect(
             JSON.stringify(vi.mocked(console.info).mock.calls),
         ).not.toContain(phone);
+    });
+});
+
+describe('troca de horário', () => {
+    const acao = {
+        type: 'reschedule-confirm',
+        appointmentId: 'ag1',
+        from: '202612121530',
+        to: '202612151000',
+    } as const;
+
+    it('mostra Reagendar só com a flag ativa', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST', '');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ALLOWLIST', '');
+
+        await enviarMeusHorarios(phone);
+
+        expect(ultimaInterativa().buttons).toEqual([
+            { id: 'rea:ag1', title: 'Reagendar' },
+            { id: 'can:ag1', title: 'Desmarcar' },
+        ]);
+    });
+
+    it('agendamento de outro telefone: recusa, limpa o estado e mostra o atual', async () => {
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId: 'r~outro',
+            etapa: 'dia',
+        });
+
+        await expect(validarTroca(phone, 'outro')).resolves.toBe(false);
+
+        expect(ultimaInterativa().body).toContain('não está mais ativo');
+        expect(getInteractiveFlowStateStore().get(phone)).toBeNull();
+    });
+
+    it('pergunta antes de trocar e mantém o estado para um "sim" digitado', async () => {
+        await perguntarTroca(phone, 'ag1', '2026-12-15', '10:00');
+
+        expect(mocks.atualizar).not.toHaveBeenCalled();
+        expect(mocks.esquecer).toHaveBeenCalledWith(phone);
+        expect(ultimaInterativa()).toEqual({
+            type: 'buttons',
+            body: 'Trocar Corte social de <2026-12-12T18:30:00.000Z> para <2026-12-15T13:00:00.000Z>?',
+            buttons: [
+                {
+                    id: 'rok:ag1:202612121530:202612151000',
+                    title: 'Confirmar troca',
+                },
+                { id: 'dia:r~ag1:20261215', title: 'Outro horário' },
+                { id: 'cno:ag1', title: 'Manter horário' },
+            ],
+        });
+        expect(getInteractiveFlowStateStore().get(phone)).toMatchObject({
+            serviceId: 'r~ag1',
+            data: '2026-12-15',
+            etapa: 'confirmacao_troca',
+        });
+    });
+
+    it('confirma: grava o novo horário com o mesmo serviço', async () => {
+        await expect(confirmarTroca(phone, acao)).resolves.toBe('respondido');
+
+        expect(mocks.atualizar).toHaveBeenCalledOnce();
+        expect(mocks.atualizar).toHaveBeenCalledWith('ag1', {
+            clienteId: 'cli1',
+            servicoId: 'svc1',
+            dataHoraInicio: '2026-12-15T10:00:00-03:00',
+            status: 'AGENDADO',
+            origem: 'GEMINI',
+        });
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            'Horário alterado: Corte social, <2026-12-15T13:00:00.000Z>.',
+        );
+    });
+
+    it('clique repetido ou horário já movido: não grava', async () => {
+        mocks.buscar.mockResolvedValue([
+            agendamento({ dataHoraInicio: new Date('2026-12-15T13:00:00Z') }),
+        ]);
+
+        await expect(confirmarTroca(phone, acao)).resolves.toBe('respondido');
+
+        expect(mocks.atualizar).not.toHaveBeenCalled();
+        expect(ultimaInterativa().body).toContain('2026-12-15T13:00');
+    });
+
+    it.each([409, 422])('recusa do servidor %i: devolve recusado', async (status) => {
+        mocks.atualizar.mockRejectedValue(new AppError('ocupado', status));
+
+        await expect(confirmarTroca(phone, acao)).resolves.toBe('recusado');
+
+        expect(mocks.enviarTexto).not.toHaveBeenCalled();
+    });
+
+    it('falha técnica: não afirma que trocou', async () => {
+        mocks.atualizar.mockRejectedValue(new AppError('db', 500));
+
+        await expect(confirmarTroca(phone, acao)).resolves.toBe('respondido');
+
+        expect(mocks.enviarTexto).toHaveBeenCalledOnce();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Não consegui trocar'),
+        );
+    });
+
+    it('gravou mas o envio falhou: não diz que a troca falhou', async () => {
+        mocks.enviarTexto.mockRejectedValue(new Error('ycloud'));
+
+        await expect(confirmarTroca(phone, acao)).rejects.toThrow('ycloud');
+
+        expect(mocks.enviarTexto).toHaveBeenCalledOnce();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Horário alterado:'),
+        );
     });
 });
