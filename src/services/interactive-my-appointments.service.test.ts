@@ -1,0 +1,254 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { InteractiveButtons, InteractiveList } from '../whatsapp/types';
+
+const mocks = vi.hoisted(() => ({
+    buscar: vi.fn(),
+    cancelar: vi.fn(),
+    enviarInterativa: vi.fn(),
+    enviarTexto: vi.fn(),
+    addToHistory: vi.fn(),
+    esquecer: vi.fn(),
+}));
+
+vi.mock('./gemini.service', () => ({
+    addToHistory: mocks.addToHistory,
+    buscarAgendamentosAtivosFuturosPorTelefone: mocks.buscar,
+    esquecerConfirmacaoRecente: mocks.esquecer,
+    formatarDataComDiaDaSemana: (date: Date) => `<${date.toISOString()}>`,
+    sendWhatsAppText: mocks.enviarTexto,
+}));
+vi.mock('./agendamento.service', () => ({ cancelar: mocks.cancelar }));
+vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
+    sendWhatsAppInteractive: mocks.enviarInterativa,
+}));
+
+import {
+    enviarMeusHorarios,
+    processarAcaoMeusHorarios,
+} from './interactive-my-appointments.service';
+
+const phone = '5511999999999';
+
+function agendamento(overrides: Record<string, unknown> = {}) {
+    return {
+        id: 'ag1',
+        status: 'AGENDADO',
+        concluido: false,
+        // 15:30 em Brasília, sábado.
+        dataHoraInicio: new Date('2026-12-12T18:30:00.000Z'),
+        servico: { nome: 'Corte social' },
+        servicoAdicional: null,
+        ...overrides,
+    };
+}
+
+function ultimaInterativa<T = InteractiveButtons>(): T {
+    return mocks.enviarInterativa.mock.lastCall![1] as T;
+}
+
+const confirmar = {
+    type: 'cancel-confirm',
+    appointmentId: 'ag1',
+    dateTime: '202612121530',
+} as const;
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mocks.buscar.mockResolvedValue([agendamento()]);
+});
+
+describe('enviarMeusHorarios', () => {
+    it('sem agendamentos: avisa e oferece agendar', async () => {
+        mocks.buscar.mockResolvedValue([]);
+
+        await enviarMeusHorarios(phone);
+
+        expect(ultimaInterativa()).toEqual({
+            type: 'buttons',
+            body: 'Você não tem horários agendados.',
+            buttons: [{ id: 'menu:agendar', title: 'Agendar' }],
+        });
+    });
+
+    it('um agendamento: mostra os dados e só o botão de desmarcar', async () => {
+        await enviarMeusHorarios(phone);
+
+        expect(ultimaInterativa()).toEqual({
+            type: 'buttons',
+            body: 'Seu próximo horário: Corte social, <2026-12-12T18:30:00.000Z>.',
+            buttons: [{ id: 'can:ag1', title: 'Desmarcar' }],
+        });
+        expect(mocks.addToHistory).toHaveBeenCalledWith(
+            phone,
+            'model',
+            expect.stringContaining('Corte social'),
+        );
+    });
+
+    it('vários: lista dentro dos limites do WhatsApp, no máximo 10', async () => {
+        mocks.buscar.mockResolvedValue(
+            Array.from({ length: 12 }, (_, index) =>
+                agendamento({
+                    id: `ag${index}`,
+                    servico: { nome: 'S'.repeat(90) },
+                }),
+            ),
+        );
+
+        await enviarMeusHorarios(phone);
+
+        const lista = ultimaInterativa<InteractiveList>();
+        expect(lista.type).toBe('list');
+        expect(lista.rows).toHaveLength(10);
+        expect(lista.rows[0]).toMatchObject({
+            id: 'ag:ag0',
+            title: 'Sáb 12/12 às 15:30',
+        });
+        for (const row of lista.rows) {
+            expect(Array.from(row.title).length).toBeLessThanOrEqual(24);
+            expect(Array.from(row.description!).length).toBeLessThanOrEqual(72);
+        }
+    });
+
+    it('ignora agendamentos concluídos', async () => {
+        mocks.buscar.mockResolvedValue([
+            agendamento({ concluido: true }),
+            agendamento({ id: 'ag2', status: 'CONCLUIDO' }),
+        ]);
+
+        await enviarMeusHorarios(phone);
+
+        expect(ultimaInterativa().body).toBe(
+            'Você não tem horários agendados.',
+        );
+    });
+
+    it('falha na consulta: avisa em vez de dizer que não há horários', async () => {
+        mocks.buscar.mockRejectedValue(new Error('db'));
+
+        await enviarMeusHorarios(phone);
+
+        expect(mocks.enviarInterativa).not.toHaveBeenCalled();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Não consegui consultar'),
+        );
+    });
+});
+
+describe('processarAcaoMeusHorarios', () => {
+    it('escolha na lista mostra o agendamento com desmarcar', async () => {
+        await processarAcaoMeusHorarios(phone, {
+            type: 'appointment',
+            appointmentId: 'ag1',
+        });
+
+        expect(ultimaInterativa().body).toContain('Horário escolhido:');
+        expect(ultimaInterativa().buttons[0]!.id).toBe('can:ag1');
+    });
+
+    it('desmarcar pede confirmação e não cancela', async () => {
+        mocks.buscar.mockResolvedValue([
+            agendamento({ servicoAdicional: { nome: 'Sobrancelha' } }),
+        ]);
+
+        await processarAcaoMeusHorarios(phone, {
+            type: 'cancel-ask',
+            appointmentId: 'ag1',
+        });
+
+        expect(mocks.cancelar).not.toHaveBeenCalled();
+        expect(mocks.esquecer).toHaveBeenCalledWith(phone);
+        expect(ultimaInterativa().body).toMatch(
+            /^Desmarcar Corte social.*sobrancelha.*\?$/i,
+        );
+        expect(ultimaInterativa().buttons).toEqual([
+            { id: 'cok:ag1:202612121530', title: 'Sim, desmarcar' },
+            { id: 'cno:ag1', title: 'Manter horário' },
+        ]);
+    });
+
+    it('confirmar cancela só o agendamento, sem aviso nem lote', async () => {
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.cancelar).toHaveBeenCalledOnce();
+        expect(mocks.cancelar).toHaveBeenCalledWith('ag1');
+        expect(ultimaInterativa().body).toContain('Horário desmarcado:');
+    });
+
+    it('clique repetido não cancela de novo', async () => {
+        await processarAcaoMeusHorarios(phone, confirmar);
+        mocks.buscar.mockResolvedValue([]);
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.cancelar).toHaveBeenCalledOnce();
+        expect(ultimaInterativa().body).toContain('não está mais ativo');
+    });
+
+    it('horário alterado depois do botão: não cancela e mostra o atual', async () => {
+        mocks.buscar.mockResolvedValue([
+            agendamento({ dataHoraInicio: new Date('2026-12-15T13:00:00Z') }),
+        ]);
+
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.cancelar).not.toHaveBeenCalled();
+        expect(ultimaInterativa().body).toContain('2026-12-15T13:00');
+    });
+
+    it('agendamento que não é do telefone: não cancela', async () => {
+        mocks.buscar.mockResolvedValue([agendamento({ id: 'outro' })]);
+
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.buscar).toHaveBeenCalledWith(phone);
+        expect(mocks.cancelar).not.toHaveBeenCalled();
+    });
+
+    it('manter responde e não cancela', async () => {
+        await processarAcaoMeusHorarios(phone, {
+            type: 'cancel-keep',
+            appointmentId: 'ag1',
+        });
+
+        expect(mocks.cancelar).not.toHaveBeenCalled();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('está mantido'),
+        );
+    });
+
+    it('falha ao cancelar: não afirma que desmarcou', async () => {
+        mocks.cancelar.mockRejectedValue(new Error('db'));
+
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.enviarInterativa).not.toHaveBeenCalled();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Não consegui desmarcar'),
+        );
+    });
+
+    it('cancelou mas o envio com botão falhou: confirma em texto', async () => {
+        mocks.enviarInterativa.mockRejectedValue(new Error('ycloud'));
+
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.enviarTexto).toHaveBeenCalledOnce();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('Horário desmarcado:'),
+        );
+    });
+
+    it('não registra o telefone completo em log', async () => {
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(
+            JSON.stringify(vi.mocked(console.info).mock.calls),
+        ).not.toContain(phone);
+    });
+});

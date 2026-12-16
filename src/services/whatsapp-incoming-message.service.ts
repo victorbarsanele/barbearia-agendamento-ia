@@ -50,6 +50,7 @@ import { parseWhatsAppRateLimitConfig } from '../whatsapp/whatsapp-rate-limit-co
 import {
     getWhatsAppInteractiveMenuText,
     isInteractiveDeterministicSummaryEnabled,
+    isInteractiveMyAppointmentsAtivoPara,
     interactiveAtivoPara,
     type WhatsAppInteractiveDecision,
 } from '../whatsapp/config';
@@ -58,6 +59,7 @@ import { sendWhatsAppInteractive } from '../whatsapp/whatsapp-outbound.service';
 import {
     decodeInteractiveAction,
     encodeInteractiveAction,
+    isAppointmentAction,
     type DecodedInteractiveAction,
 } from '../whatsapp/interactive-ids';
 import { somarPrecos } from '../utils/servico-adicional';
@@ -99,6 +101,10 @@ import {
     ttlConfigurado,
 } from './interactive-flow-state.store';
 import type { GeminiUsageContext } from './gemini-usage';
+import {
+    enviarMeusHorarios,
+    processarAcaoMeusHorarios,
+} from './interactive-my-appointments.service';
 
 const MAX_MESSAGE_LENGTH = 500;
 const URL_PATTERN = /(https?:\/\/|www\.)/i;
@@ -421,6 +427,11 @@ async function enviarListaServicos(
     );
 }
 
+function limparEscolhaEmAndamento(phone: string): void {
+    getInteractiveFlowStateStore().clear(phone);
+    INTERACTIVE_DATA_PENDENTE.delete(phone);
+}
+
 function lerDataPendente(phone: string): string | null {
     const pendente = INTERACTIVE_DATA_PENDENTE.get(phone);
     if (!pendente || Date.now() - pendente.em >= ttlConfigurado()) {
@@ -531,6 +542,17 @@ async function processarAcaoInterativa(
     action: DecodedInteractiveAction,
     usageContext: GeminiUsageContext,
 ): Promise<void> {
+    if (isAppointmentAction(action)) {
+        // Flag desligada: botões já enviados deixam de agir.
+        if (!isInteractiveMyAppointmentsAtivoPara(phone)) {
+            await sendWhatsAppText(phone, INTERACTIVE_UNAVAILABLE_TEXT);
+            return;
+        }
+        limparEscolhaEmAndamento(phone);
+        await processarAcaoMeusHorarios(phone, action);
+        return;
+    }
+
     if (action.type === 'service') {
         const dataPendente = consumirDataPendente(phone);
         if (dataPendente) {
@@ -714,6 +736,11 @@ async function processarAcaoInterativa(
             await enviarListaServicos(phone);
             return;
         case 'meus':
+            if (isInteractiveMyAppointmentsAtivoPara(phone)) {
+                limparEscolhaEmAndamento(phone);
+                await enviarMeusHorarios(phone);
+                return;
+            }
             await processarTextoDeCliente(
                 phone,
                 'Quero ver meus horários agendados',

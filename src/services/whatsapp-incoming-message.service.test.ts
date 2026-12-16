@@ -37,6 +37,10 @@ const interactiveMocks = vi.hoisted(() => ({
     revalidarHorario: vi.fn(),
     deterministicSummary: vi.fn(),
 }));
+const meusHorariosMocks = vi.hoisted(() => ({
+    enviar: vi.fn(),
+    processar: vi.fn(),
+}));
 const MockAudioQueueFullError = vi.hoisted(
     () =>
         class extends Error {
@@ -59,6 +63,11 @@ vi.mock('./gemini.service', () => ({
     sendWhatsAppText: vi.fn(),
     tentarResumoDeterministicoInterativo: interactiveMocks.deterministicSummary,
     transcreverAudio: vi.fn(),
+}));
+
+vi.mock('./interactive-my-appointments.service', () => ({
+    enviarMeusHorarios: meusHorariosMocks.enviar,
+    processarAcaoMeusHorarios: meusHorariosMocks.processar,
 }));
 
 vi.mock('../repositories/agendamento.repository', () => ({
@@ -173,6 +182,8 @@ beforeEach(() => {
     vi.stubEnv('BARBER_PHONE', '');
     vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', '');
     vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', '');
+    vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST', '');
     vi.mocked(escalarParaHumano).mockResolvedValue();
     vi.mocked(obterEstadoEscalonamento).mockResolvedValue(null);
     vi.mocked(processarMensagemWhatsapp).mockResolvedValue();
@@ -1205,6 +1216,65 @@ describe('processarMensagemRecebida', () => {
         );
         expect(sendWhatsAppText).not.toHaveBeenCalled();
         expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('answers menu:meus from the backend when my appointments is enabled', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId: 'c123',
+            etapa: 'dia',
+        });
+
+        await processarMensagemRecebida(criarReplyInterativo('menu:meus'));
+
+        expect(meusHorariosMocks.enviar).toHaveBeenCalledWith(phone);
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+        expect(getInteractiveFlowStateStore().get(phone)).toBeNull();
+    });
+
+    it('routes appointment clicks to the my appointments handler', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('cok:ag1:202612121530'),
+        );
+
+        expect(meusHorariosMocks.processar).toHaveBeenCalledWith(phone, {
+            type: 'cancel-confirm',
+            appointmentId: 'ag1',
+            dateTime: '202612121530',
+        });
+    });
+
+    it('ignores old appointment buttons when my appointments is disabled', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('cok:ag1:202612121530'),
+        );
+
+        expect(meusHorariosMocks.processar).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).toHaveBeenCalledWith(
+            phone,
+            expect.stringContaining('não está mais disponível'),
+        );
+    });
+
+    it('does not act on appointment buttons while a human is handling the chat', async () => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+        vi.mocked(obterEstadoEscalonamento).mockResolvedValue({
+            estado: 'HUMANO_ATIVO',
+        } as never);
+
+        await processarMensagemRecebida(
+            criarReplyInterativo('cok:ag1:202612121530'),
+        );
+
+        expect(meusHorariosMocks.processar).not.toHaveBeenCalled();
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
     });
 
     it('reuses the established human escalation path for menu:humano', async () => {

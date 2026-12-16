@@ -1346,7 +1346,10 @@ function formatInBrasilia(date: Date): string {
     }).format(date);
 }
 
-function formatarDataComDiaDaSemana(date: Date, incluirHora = true): string {
+export function formatarDataComDiaDaSemana(
+    date: Date,
+    incluirHora = true,
+): string {
     const parts = new Intl.DateTimeFormat('pt-BR', {
         timeZone: TIME_ZONE,
         day: '2-digit',
@@ -1732,6 +1735,14 @@ export function addToHistory(
 
     const historyText = role === 'model' ? removerIdsInternos(text).text : text;
     addToHistoryByPhone(phone, role, historyText);
+}
+
+/**
+ * Um "sim" digitado logo após agendar responde "já está confirmado". Quando o
+ * backend faz outra pergunta ao cliente, essa confirmação deixa de valer.
+ */
+export function esquecerConfirmacaoRecente(remoteJid: string): void {
+    recentConfirmationStore.limpar(normalizeConversationKey(remoteJid));
 }
 
 export async function obterEstadoEscalonamento(
@@ -4394,7 +4405,9 @@ async function consultarAgendamentoPorTelefoneContexto(
     return consultarAgendamentoTool(telefoneContexto);
 }
 
-async function buscarAgendamentosAtivosFuturosPorTelefone(telefone: string) {
+export async function buscarAgendamentosAtivosFuturosPorTelefone(
+    telefone: string,
+) {
     const telefoneNormalizado = normalizePhone(telefone);
     if (!telefoneNormalizado) {
         return [];

@@ -113,6 +113,7 @@ import { RecentConfirmationStore } from './recent-confirmation.store';
 import { ResumoEnviadoStore } from './resumo-enviado.store';
 import {
     __testables,
+    esquecerConfirmacaoRecente,
     processarMensagemWhatsapp,
     tentarResumoDeterministicoInterativo,
 } from './gemini.service';
@@ -1486,6 +1487,22 @@ describe('gemini confirmation fast path', () => {
         expect(mocks.sendWhatsAppText).toHaveBeenLastCalledWith(
             phone,
             'Esse agendamento já está confirmado: Corte, terça-feira, 20/10/2026, 13:00.',
+        );
+    });
+
+    it('sim após a pergunta de desmarcar vai ao Gemini, não ao "já confirmado"', async () => {
+        await seedDraft();
+        await seedSummary();
+        await processarMensagemWhatsapp(phone, 'sim', 'message-confirm-1');
+        mocks.generateContent.mockResolvedValueOnce({ text: 'Certo.' });
+
+        esquecerConfirmacaoRecente(phone);
+        await processarMensagemWhatsapp(phone, 'sim', 'message-confirm-2');
+
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(mocks.sendWhatsAppText).toHaveBeenLastCalledWith(
+            phone,
+            'Certo.',
         );
     });
 

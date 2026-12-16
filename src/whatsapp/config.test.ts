@@ -4,6 +4,7 @@ import {
     getWhatsAppInteractiveMenuText,
     isWhatsAppInteractiveEnabled,
     isInteractiveDeterministicSummaryEnabled,
+    isInteractiveMyAppointmentsAtivoPara,
     validateWhatsAppConfiguration,
 } from './config';
 import { getWhatsAppAllowlist } from './allowlist';
@@ -34,6 +35,30 @@ describe('WhatsApp configuration', () => {
         vi.stubEnv('INTERACTIVE_DETERMINISTIC_SUMMARY_ENABLED', '1');
         expect(isInteractiveDeterministicSummaryEnabled()).toBe(false);
     });
+
+    it.each([
+        ['', '', false],
+        ['1', '', false],
+        ['true', '', true],
+        ['true', '5511999999999', true],
+        ['true', '5511888888888', false],
+        ['true', 'invalida', false],
+    ])(
+        'gates my appointments by its own flag %j and allowlist %j',
+        (enabled, allowlist, expected) => {
+            vi.stubEnv(
+                'WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED',
+                enabled,
+            );
+            vi.stubEnv(
+                'WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST',
+                allowlist,
+            );
+            expect(isInteractiveMyAppointmentsAtivoPara('5511999999999')).toBe(
+                expected,
+            );
+        },
+    );
 
     it('uses the default interactive menu text unless configured', () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_MENU_TEXT', '');
