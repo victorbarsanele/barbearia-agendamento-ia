@@ -223,6 +223,77 @@ describe('enviarNotificacaoWhatsApp', () => {
         );
     });
 
+    it('sends last-minute cancellation template with ordered parameters', async () => {
+        vi.stubEnv('WHATSAPP_PROVIDER', 'ycloud');
+
+        await enviarNotificacaoWhatsApp(
+            'cancelamento_ultima_hora',
+            '5511222333444',
+            {
+                nomeCliente: '  Ana\n  Silva ',
+                servicos: 'Corte + Barba',
+                horario: '15:30',
+                minutos: '95',
+            },
+        );
+
+        const [, init] = vi.mocked(fetch).mock.calls[0]!;
+        expect(JSON.parse(String(init?.body)).template).toEqual({
+            name: 'aviso_cancelamento_ultima_hora',
+            language: { code: 'pt_BR' },
+            components: [
+                {
+                    type: 'body',
+                    parameters: [
+                        { type: 'text', text: 'Ana Silva' },
+                        { type: 'text', text: 'Corte + Barba' },
+                        { type: 'text', text: '15:30' },
+                        { type: 'text', text: '95' },
+                    ],
+                },
+            ],
+        });
+    });
+
+    it('does not send last-minute cancellation template with an empty parameter', async () => {
+        vi.stubEnv('WHATSAPP_PROVIDER', 'ycloud');
+
+        await expect(
+            enviarNotificacaoWhatsApp(
+                'cancelamento_ultima_hora',
+                '5511222333444',
+                {
+                    nomeCliente: 'Ana',
+                    servicos: ' ',
+                    horario: '15:30',
+                    minutos: '95',
+                },
+            ),
+        ).rejects.toThrow('Parâmetro obrigatório de notificação vazio.');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('builds legacy text for last-minute cancellation notifications', async () => {
+        vi.stubEnv('WHATSAPP_PROVIDER', 'evolution');
+        vi.stubEnv('EVOLUTION_API_KEY', 'evolution-test-key');
+        vi.stubEnv('EVOLUTION_API_URL', 'https://evolution.example.test');
+
+        const text = await enviarNotificacaoWhatsApp(
+            'cancelamento_ultima_hora',
+            '5511222333444',
+            {
+                nomeCliente: 'Ana Silva',
+                servicos: 'Corte + Barba',
+                horario: '15:30',
+                minutos: '95',
+            },
+        );
+
+        expect(text).toBe(
+            'Cancelamento de última hora: Ana Silva desmarcou Corte + Barba das 15:30, que começaria em 95 minutos. O horário está livre na agenda do painel.',
+        );
+    });
+
     it('does not call YCloud for template notification in simulation mode', async () => {
         vi.stubEnv('WHATSAPP_PROVIDER', 'ycloud');
         vi.stubEnv('SIMULACAO_WEBHOOK', 'true');

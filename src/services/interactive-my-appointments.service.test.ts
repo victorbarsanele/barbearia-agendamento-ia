@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     enviarTexto: vi.fn(),
     addToHistory: vi.fn(),
     esquecer: vi.fn(),
+    avisarBarbeiro: vi.fn(),
 }));
 
 vi.mock('./gemini.service', () => ({
@@ -21,6 +22,9 @@ vi.mock('./gemini.service', () => ({
 vi.mock('./agendamento.service', () => ({
     atualizar: mocks.atualizar,
     cancelar: mocks.cancelar,
+}));
+vi.mock('./aviso-cancelamento-barbeiro.service', () => ({
+    avisarBarbeiroCancelamento: mocks.avisarBarbeiro,
 }));
 vi.mock('../whatsapp/whatsapp-outbound.service', () => ({
     sendWhatsAppInteractive: mocks.enviarInterativa,
@@ -196,6 +200,17 @@ describe('processarAcaoMeusHorarios', () => {
         expect(ultimaInterativa().body).toContain('Horário desmarcado:');
     });
 
+    it('avisa o barbeiro com o agendamento gravado, uma vez só', async () => {
+        const cancelado = { ...agendamento(), status: 'CANCELADO' };
+        mocks.cancelar.mockResolvedValue(cancelado);
+
+        await processarAcaoMeusHorarios(phone, confirmar);
+        mocks.buscar.mockResolvedValue([]);
+        await processarAcaoMeusHorarios(phone, confirmar);
+
+        expect(mocks.avisarBarbeiro).toHaveBeenCalledExactlyOnceWith(cancelado);
+    });
+
     it('clique repetido não cancela de novo', async () => {
         await processarAcaoMeusHorarios(phone, confirmar);
         mocks.buscar.mockResolvedValue([]);
@@ -243,6 +258,7 @@ describe('processarAcaoMeusHorarios', () => {
 
         await processarAcaoMeusHorarios(phone, confirmar);
 
+        expect(mocks.avisarBarbeiro).not.toHaveBeenCalled();
         expect(mocks.enviarInterativa).not.toHaveBeenCalled();
         expect(mocks.enviarTexto).toHaveBeenCalledWith(
             phone,
