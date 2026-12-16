@@ -106,7 +106,26 @@ export function getConfirmacaoAgendamentoConfig(): Pick<
     };
 }
 
+export interface AvisoCancelamentoConfig {
+    ativo: boolean;
+    limiteMinutos: number;
+}
+
+/** Aviso ao barbeiro quando o cliente desmarca pelo bot em cima da hora. */
+export function getAvisoCancelamentoConfig(): AvisoCancelamentoConfig {
+    return {
+        ativo: process.env.AVISO_CANCELAMENTO_BARBEIRO_ENABLED === 'true',
+        limiteMinutos: lerInteiroConfigurado(
+            'AVISO_CANCELAMENTO_BARBEIRO_MINUTOS',
+            180,
+            1,
+            1440,
+        ),
+    };
+}
+
 export function validarAgendamentoConfig(): void {
     getAgendamentoConfig();
+    getAvisoCancelamentoConfig();
     getRetroativoMaxDias();
 }

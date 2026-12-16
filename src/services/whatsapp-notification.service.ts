@@ -10,7 +10,8 @@ export type WhatsAppNotificationType =
     | 'reagendamento'
     | 'cancelamento'
     | 'atendimento_humano'
-    | 'agendamento_ultima_hora';
+    | 'agendamento_ultima_hora'
+    | 'cancelamento_ultima_hora';
 
 export type WhatsAppNotificationParameters =
     | {
@@ -43,6 +44,13 @@ export type WhatsAppNotificationParameters =
           servicos: string;
           horario: string;
           minutos: string;
+      }
+    | {
+          tipo: 'cancelamento_ultima_hora';
+          nomeCliente: string;
+          servicos: string;
+          horario: string;
+          minutos: string;
       };
 
 type RebookingParameters = Omit<
@@ -64,12 +72,20 @@ type LastMinuteBookingParameters = Omit<
     >,
     'tipo'
 >;
+type LastMinuteCancellationParameters = Omit<
+    Extract<
+        WhatsAppNotificationParameters,
+        { tipo: 'cancelamento_ultima_hora' }
+    >,
+    'tipo'
+>;
 
 const TEMPLATE_NAMES: Record<WhatsAppNotificationType, string> = {
     reagendamento: 'aviso_reagendamento',
     cancelamento: 'aviso_cancelamento',
     atendimento_humano: 'aviso_atendimento_humano_v2',
     agendamento_ultima_hora: 'aviso_agendamento_ultima_hora',
+    cancelamento_ultima_hora: 'aviso_cancelamento_ultima_hora',
 };
 
 function normalizeParameterWhitespace(value: string): string {
@@ -130,6 +146,10 @@ function buildLegacyText(parameters: WhatsAppNotificationParameters): string {
 
     if (parameters.tipo === 'atendimento_humano') {
         return `Cliente ${parameters.nomeCliente} (${parameters.telefoneCliente}) precisa de atendimento manual (${parameters.motivo}).`;
+    }
+
+    if (parameters.tipo === 'cancelamento_ultima_hora') {
+        return `Cancelamento de última hora: ${parameters.nomeCliente} desmarcou ${parameters.servicos} das ${parameters.horario}, que começaria em ${parameters.minutos} minutos. O horário está livre na agenda do painel.`;
     }
 
     return `Novo agendamento de última hora: ${parameters.nomeCliente} (${parameters.servicos}) às ${parameters.horario}, daqui a ${parameters.minutos} minutos. Confira na agenda do painel!`;
@@ -193,20 +213,27 @@ export async function enviarNotificacaoWhatsApp(
     parametros: LastMinuteBookingParameters,
 ): Promise<string | null>;
 export async function enviarNotificacaoWhatsApp(
+    tipo: 'cancelamento_ultima_hora',
+    destinatario: string,
+    parametros: LastMinuteCancellationParameters,
+): Promise<string | null>;
+export async function enviarNotificacaoWhatsApp(
     tipo: WhatsAppNotificationType,
     destinatario: string,
     parametros:
         | RebookingParameters
         | CancellationParameters
         | HumanSupportParameters
-        | LastMinuteBookingParameters,
+        | LastMinuteBookingParameters
+        | LastMinuteCancellationParameters,
 ): Promise<string | null> {
     const notification = {
         ...parametros,
         tipo,
     } as WhatsAppNotificationParameters;
     const sanitizedNotification =
-        notification.tipo === 'agendamento_ultima_hora'
+        notification.tipo === 'agendamento_ultima_hora' ||
+        notification.tipo === 'cancelamento_ultima_hora'
             ? {
                   ...notification,
                   nomeCliente: sanitizeRequiredParameter(

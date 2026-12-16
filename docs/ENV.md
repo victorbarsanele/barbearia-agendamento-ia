@@ -77,6 +77,15 @@ Use defaults abaixo como comportamento do código quando variável estiver ausen
 | `CONFIRMACAO_TOLERANCIA_MINUTOS` | Não         | `0`    | Inteiro entre `0` e `60`; valor inválido interrompe inicialização   | Tolerância aplicada à confirmação de rascunho, sem alterar criação pelo painel/API. |
 | `AVISO_CURTO_PRAZO_MINUTOS`      | Não         | `60`   | Inteiro entre `0` e `1440`; valor inválido interrompe inicialização | Inclui aviso no resumo quando horário está mais próximo que o limite.               |
 
+### Aviso de cancelamento em cima da hora
+
+Quando o cliente desmarca pelo bot (botão ou texto) e falta no máximo o limite abaixo para o horário, o barbeiro recebe em `BARBER_PHONE` o template `aviso_cancelamento_ultima_hora` (`pt_BR`, quatro parâmetros: cliente, serviço(s), horário e minutos restantes). Cancelamento pelo painel e remarcação não geram aviso. Só ligue depois de o template ser aprovado pela YCloud/Meta.
+
+| Variável                              | Obrigatória | Padrão  | Validação                                                           | Uso                                                       |
+| ------------------------------------- | ----------- | ------- | ------------------------------------------------------------------- | --------------------------------------------------------- |
+| `AVISO_CANCELAMENTO_BARBEIRO_ENABLED` | Não         | `false` | Ativo somente com `true`                                            | Liga o aviso ao barbeiro.                                 |
+| `AVISO_CANCELAMENTO_BARBEIRO_MINUTOS` | Não         | `180`   | Inteiro entre `1` e `1440`; valor inválido interrompe inicialização | Antecedência máxima, inclusiva, para o aviso ser enviado. |
+
 ## Conclusão automática
 
 | Variável                         | Obrigatória        | Padrão     | Faixa/regra                                                              | Descrição                                                                                     |

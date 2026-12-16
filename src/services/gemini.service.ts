@@ -88,6 +88,7 @@ import {
     getInteractiveFlowStateStore,
     type EstadoFluxoInterativo,
 } from './interactive-flow-state.store';
+import { avisarBarbeiroCancelamento } from './aviso-cancelamento-barbeiro.service';
 import { enviarNotificacaoWhatsApp } from './whatsapp-notification.service';
 import {
     getEscalationStateRepository,
@@ -4726,6 +4727,7 @@ async function cancelarAgendamentoTool(
         const agendamento = await agendamentoService.cancelar(
             agendamentoAtivo.id,
         );
+        avisarBarbeiroCancelamento(agendamento);
 
         console.info('[GEMINI TOOL] cancelarAgendamento', {
             correlationId,

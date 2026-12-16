@@ -64,6 +64,10 @@ vi.mock('./lembrete-agendamento.service', () => ({
     consumirContextoRemarcacao: vi.fn().mockResolvedValue(null),
 }));
 
+vi.mock('./aviso-cancelamento-barbeiro.service', () => ({
+    avisarBarbeiroCancelamento: vi.fn(),
+}));
+
 import * as agendamentoRepository from '../repositories/agendamento.repository';
 import * as bloqueioRepository from '../repositories/bloqueio.repository';
 import * as clienteRepository from '../repositories/cliente.repository';
@@ -72,6 +76,7 @@ import * as horarioFuncionamentoRepository from '../repositories/horarioFunciona
 import * as pacoteRepository from '../repositories/pacote.repository';
 import { InMemoryPendingAgendamentoRepository } from '../repositories/pending-agendamento.repository';
 import * as agendamentoService from './agendamento.service';
+import { avisarBarbeiroCancelamento } from './aviso-cancelamento-barbeiro.service';
 import { listarPeriodosBloqueados } from '../utils/periodos-bloqueados';
 import { getInteractiveFlowStateStore } from './interactive-flow-state.store';
 import {
@@ -1762,7 +1767,37 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
         expect(resultado.agendamento?.dataHoraInicio).toContain('14:30');
     });
 
+    it('avisa o barbeiro só depois de o cancelamento ser gravado', async () => {
+        const cancelado = {
+            ...agendamentoAtivoProximo,
+            status: StatusAgendamento.CANCELADO,
+            agendamentosAfetados: [],
+        };
+        vi.mocked(avisarBarbeiroCancelamento).mockClear();
+        vi.mocked(agendamentoRepository.listarTodos).mockResolvedValue([
+            agendamentoAtivoProximo,
+        ]);
+        vi.mocked(agendamentoService.cancelar)
+            .mockRejectedValueOnce(new Error('db'))
+            .mockResolvedValueOnce(cancelado);
+
+        const falha = await __testables.cancelarAgendamentoTool(
+            '5511999999999@s.whatsapp.net',
+        );
+        expect(falha.sucesso).toBe(false);
+        expect(avisarBarbeiroCancelamento).not.toHaveBeenCalled();
+
+        const sucesso = await __testables.cancelarAgendamentoTool(
+            '5511999999999@s.whatsapp.net',
+        );
+        expect(sucesso.sucesso).toBe(true);
+        expect(avisarBarbeiroCancelamento).toHaveBeenCalledExactlyOnceWith(
+            cancelado,
+        );
+    });
+
     it('não cancela quando faltou horário e há mais de um agendamento', async () => {
+        vi.mocked(avisarBarbeiroCancelamento).mockClear();
         const agendamento1430 = {
             ...agendamentoAtivoProximo,
             id: 'agendamento-1430',
@@ -1785,6 +1820,7 @@ describe('gemini.service tools de reagendamento e cancelamento', () => {
                 { dataHoraInicio: expect.stringContaining('14:30') },
             ],
         });
+        expect(avisarBarbeiroCancelamento).not.toHaveBeenCalled();
         expect(JSON.stringify(resultado.agendamentos)).not.toContain(
             'agendamento-1',
         );

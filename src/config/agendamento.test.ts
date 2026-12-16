@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     getAgendamentoConfig,
+    getAvisoCancelamentoConfig,
     getRetroativoMaxDias,
     validarAgendamentoConfig,
 } from './agendamento';
@@ -24,6 +25,16 @@ describe('agendamento configuration', () => {
             avisoCurtoPrazoMinutos: 60,
         });
         expect(validarAgendamentoConfig).not.toThrow();
+    });
+
+    it('keeps the late cancellation notice off with a 180 minute default', () => {
+        vi.stubEnv('AVISO_CANCELAMENTO_BARBEIRO_ENABLED', undefined);
+        vi.stubEnv('AVISO_CANCELAMENTO_BARBEIRO_MINUTOS', undefined);
+
+        expect(getAvisoCancelamentoConfig()).toEqual({
+            ativo: false,
+            limiteMinutos: 180,
+        });
     });
 
     it('uses the configured retroactive limit', () => {
@@ -54,6 +65,9 @@ describe('agendamento configuration', () => {
         ['AVISO_CURTO_PRAZO_MINUTOS', '-1', '0 e 1440'],
         ['AVISO_CURTO_PRAZO_MINUTOS', 'texto', '0 e 1440'],
         ['AVISO_CURTO_PRAZO_MINUTOS', '1441', '0 e 1440'],
+        ['AVISO_CANCELAMENTO_BARBEIRO_MINUTOS', '0', '1 e 1440'],
+        ['AVISO_CANCELAMENTO_BARBEIRO_MINUTOS', 'texto', '1 e 1440'],
+        ['AVISO_CANCELAMENTO_BARBEIRO_MINUTOS', '1441', '1 e 1440'],
     ])('rejects %s=%s outside integer range', (name, value, range) => {
         vi.stubEnv(name, value);
 

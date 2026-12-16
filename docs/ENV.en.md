@@ -69,6 +69,15 @@ Defaults below describe code behavior when a variable is unset. “Required” m
 | `CONFIRMACAO_TOLERANCIA_MINUTOS` | No       | `0`     | Integer from `0` to `60`; invalid value aborts startup   | Tolerance at draft confirmation; does not change dashboard/API creation. |
 | `AVISO_CURTO_PRAZO_MINUTOS`      | No       | `60`    | Integer from `0` to `1440`; invalid value aborts startup | Adds a summary notice when appointment is sooner than this threshold.    |
 
+### Late cancellation notice
+
+When a customer cancels through the bot (button or text) and the appointment starts within the limit below, the barber receives template `aviso_cancelamento_ultima_hora` at `BARBER_PHONE` (`pt_BR`, four parameters: customer, service(s), time, and minutes left). Dashboard cancellations and reschedules do not trigger it. Enable it only after YCloud/Meta approves the template.
+
+| Variable                              | Required | Default | Validation                                               | Purpose                                           |
+| ------------------------------------- | -------- | ------- | -------------------------------------------------------- | ------------------------------------------------- |
+| `AVISO_CANCELAMENTO_BARBEIRO_ENABLED` | No       | `false` | Active only when `true`                                  | Turns the barber notice on.                       |
+| `AVISO_CANCELAMENTO_BARBEIRO_MINUTOS` | No       | `180`   | Integer from `1` to `1440`; invalid value aborts startup | Maximum lead time, inclusive, to send the notice. |
+
 ## Automatic completion
 
 | Variable                         | Required         | Default    | Range/rule                                                    | Description                                                                     |

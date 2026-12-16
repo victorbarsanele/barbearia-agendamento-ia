@@ -30,6 +30,7 @@ import { isInteractiveRescheduleAtivoPara } from '../whatsapp/config';
 import type { WhatsAppInteractiveMessage } from '../whatsapp/types';
 import { sendWhatsAppInteractive } from '../whatsapp/whatsapp-outbound.service';
 import * as agendamentoService from './agendamento.service';
+import { avisarBarbeiroCancelamento } from './aviso-cancelamento-barbeiro.service';
 import {
     addToHistory,
     buscarAgendamentosAtivosFuturosPorTelefone,
@@ -252,14 +253,16 @@ async function desmarcar(
     phone: string,
     agendamento: AgendamentoDoCliente,
 ): Promise<void> {
+    let cancelado: Awaited<ReturnType<typeof agendamentoService.cancelar>>;
     try {
-        await agendamentoService.cancelar(agendamento.id);
+        cancelado = await agendamentoService.cancelar(agendamento.id);
     } catch (error) {
         log(phone, 'falha_cancelamento', agendamento.id, error);
         await sendWhatsAppText(phone, MY_APPOINTMENTS_CANCEL_FAILED_TEXT);
         return;
     }
     log(phone, 'cancelado', agendamento.id);
+    avisarBarbeiroCancelamento(cancelado);
 
     // Já cancelado: falha de envio daqui em diante não pode virar "não consegui desmarcar".
     const texto = `Horário desmarcado: ${descrever(agendamento)}.`;
