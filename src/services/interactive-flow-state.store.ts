@@ -7,7 +7,8 @@ export type EtapaFluxoInterativo =
     | 'dia'
     | 'data_digitada'
     | 'periodo'
-    | 'horario';
+    | 'horario'
+    | 'confirmacao_troca';
 export type PeriodoFluxoInterativo = 'm' | 't' | 'n' | 'a';
 
 export interface EstadoFluxoInterativo {

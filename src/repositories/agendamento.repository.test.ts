@@ -85,6 +85,7 @@ describe('agendamento.repository.listarAgendamentosAtivosNaJanela', () => {
                 dataHoraFim: { gt: inicio },
             },
             select: {
+                id: true,
                 status: true,
                 dataHoraInicio: true,
                 dataHoraFim: true,

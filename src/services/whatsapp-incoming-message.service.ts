@@ -51,15 +51,18 @@ import {
     getWhatsAppInteractiveMenuText,
     isInteractiveDeterministicSummaryEnabled,
     isInteractiveMyAppointmentsAtivoPara,
+    isInteractiveRescheduleAtivoPara,
     interactiveAtivoPara,
     type WhatsAppInteractiveDecision,
 } from '../whatsapp/config';
 import * as servicoRepository from '../repositories/servico.repository';
 import { sendWhatsAppInteractive } from '../whatsapp/whatsapp-outbound.service';
 import {
+    agendamentoDaTroca,
     decodeInteractiveAction,
     encodeInteractiveAction,
     isAppointmentAction,
+    selecaoDeTroca,
     type DecodedInteractiveAction,
 } from '../whatsapp/interactive-ids';
 import { somarPrecos } from '../utils/servico-adicional';
@@ -93,6 +96,7 @@ import {
     INTERACTIVE_SLOT_VALIDATION_FAILED_TEXT,
     INTERACTIVE_STALE_DAY_TEXT,
     INTERACTIVE_STALE_SLOT_TEXT,
+    RESCHEDULE_REFUSED_TEXT,
 } from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
 import { normalizarSemAcentos } from '../utils/nome-cliente';
@@ -102,8 +106,11 @@ import {
 } from './interactive-flow-state.store';
 import type { GeminiUsageContext } from './gemini-usage';
 import {
+    confirmarTroca,
     enviarMeusHorarios,
+    perguntarTroca,
     processarAcaoMeusHorarios,
+    validarTroca,
 } from './interactive-my-appointments.service';
 
 const MAX_MESSAGE_LENGTH = 500;
@@ -536,6 +543,48 @@ async function processarRespostaInterativa(
     await processarAcaoInterativa(phone, message, action, usageContext);
 }
 
+/**
+ * Barreira única da troca de horário: toda lista, clique ou atalho com seleção
+ * de troca passa por aqui. Para agendamento novo, devolve true sem consultar nada.
+ * Devolve false depois de já ter respondido ao cliente.
+ */
+async function trocaPermitida(
+    phone: string,
+    selecao: string,
+): Promise<boolean> {
+    const agendamentoId = agendamentoDaTroca(selecao);
+    if (!agendamentoId) {
+        return true;
+    }
+    INTERACTIVE_DATA_PENDENTE.delete(phone);
+    if (!isInteractiveRescheduleAtivoPara(phone)) {
+        getInteractiveFlowStateStore().clear(phone);
+        await sendWhatsAppText(phone, INTERACTIVE_UNAVAILABLE_TEXT);
+        return false;
+    }
+    return validarTroca(phone, agendamentoId);
+}
+
+async function processarConfirmacaoTroca(
+    phone: string,
+    action: Extract<DecodedInteractiveAction, { type: 'reschedule-confirm' }>,
+): Promise<void> {
+    if (!isInteractiveRescheduleAtivoPara(phone)) {
+        await sendWhatsAppText(phone, INTERACTIVE_UNAVAILABLE_TEXT);
+        return;
+    }
+    if ((await confirmarTroca(phone, action)) !== 'recusado') {
+        return;
+    }
+    await sendWhatsAppText(phone, RESCHEDULE_REFUSED_TEXT);
+    const data = `${action.to.slice(0, 4)}-${action.to.slice(4, 6)}-${action.to.slice(6, 8)}`;
+    const disponibilidade = await calcularHorariosDiaInterativo(
+        selecaoDeTroca(action.appointmentId),
+        data,
+    );
+    await mostrarHorariosDia(phone, disponibilidade, undefined, 0, false);
+}
+
 async function processarAcaoInterativa(
     phone: string,
     message: IncomingWhatsAppMessage,
@@ -549,7 +598,30 @@ async function processarAcaoInterativa(
             return;
         }
         limparEscolhaEmAndamento(phone);
+        if (action.type === 'reschedule-start') {
+            await processarAcaoInterativa(
+                phone,
+                message,
+                {
+                    type: 'service',
+                    serviceId: selecaoDeTroca(action.appointmentId),
+                },
+                usageContext,
+            );
+            return;
+        }
+        if (action.type === 'reschedule-confirm') {
+            await processarConfirmacaoTroca(phone, action);
+            return;
+        }
         await processarAcaoMeusHorarios(phone, action);
+        return;
+    }
+
+    if (
+        'serviceId' in action &&
+        !(await trocaPermitida(phone, action.serviceId))
+    ) {
         return;
     }
 
@@ -697,6 +769,12 @@ async function processarAcaoInterativa(
         }
         if (!disponibilidade.servico) {
             await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
+            return;
+        }
+
+        const agendamentoId = agendamentoDaTroca(action.serviceId);
+        if (agendamentoId) {
+            await perguntarTroca(phone, agendamentoId, data, horario);
             return;
         }
 
@@ -1087,6 +1165,11 @@ async function talvezEnviarMenuInicial(
         return false;
     }
 
+    // Voltar ao menu abandona uma troca em andamento, para não afetar o próximo pedido.
+    const estado = getInteractiveFlowStateStore().get(phone);
+    if (estado && agendamentoDaTroca(estado.serviceId)) {
+        getInteractiveFlowStateStore().clear(phone);
+    }
     await sendWhatsAppInteractive(phone, menuInicial());
     INTERACTIVE_MENU_SENT_AT.set(phone, Date.now());
     return true;
@@ -1607,6 +1690,9 @@ async function processarDataDigitada(
     if (!interpretada) {
         return false;
     }
+    if (!(await trocaPermitida(phone, serviceId))) {
+        return true;
+    }
 
     // Renova o TTL do estado: o cliente continua na etapa de data.
     const manterEtapa = () =>
@@ -1729,6 +1815,9 @@ async function tentarAtalhoTextoFluxoInterativo(
     }
     if (estado.etapa !== 'periodo' || !estado.data) {
         return false;
+    }
+    if (!(await trocaPermitida(phone, estado.serviceId))) {
+        return true;
     }
 
     let disponibilidade: HorariosDiaInterativo;

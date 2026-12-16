@@ -689,7 +689,7 @@ export async function listarAgendamentosAtivosNaJanela(
     Array<
         Pick<
             AgendamentoComRelacoes,
-            'status' | 'dataHoraInicio' | 'dataHoraFim'
+            'id' | 'status' | 'dataHoraInicio' | 'dataHoraFim'
         >
     >
 > {
@@ -700,6 +700,7 @@ export async function listarAgendamentosAtivosNaJanela(
             dataHoraFim: { gt: inicio },
         },
         select: {
+            id: true,
             status: true,
             dataHoraInicio: true,
             dataHoraFim: true,

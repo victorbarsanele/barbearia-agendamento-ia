@@ -5,6 +5,7 @@ import {
     isWhatsAppInteractiveEnabled,
     isInteractiveDeterministicSummaryEnabled,
     isInteractiveMyAppointmentsAtivoPara,
+    isInteractiveRescheduleAtivoPara,
     validateWhatsAppConfiguration,
 } from './config';
 import { getWhatsAppAllowlist } from './allowlist';
@@ -55,6 +56,29 @@ describe('WhatsApp configuration', () => {
                 allowlist,
             );
             expect(isInteractiveMyAppointmentsAtivoPara('5511999999999')).toBe(
+                expected,
+            );
+        },
+    );
+
+    it.each([
+        ['true', 'true', '', true],
+        ['true', '', '', false],
+        ['', 'true', '', false],
+        ['true', 'true', '5511999999999', true],
+        ['true', 'true', '5511888888888', false],
+        ['true', 'true', 'invalida', false],
+    ])(
+        'gates rescheduling: my appointments %j, own flag %j, allowlist %j',
+        (myAppointments, enabled, allowlist, expected) => {
+            vi.stubEnv(
+                'WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED',
+                myAppointments,
+            );
+            vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST', '');
+            vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ENABLED', enabled);
+            vi.stubEnv('WHATSAPP_INTERACTIVE_RESCHEDULE_ALLOWLIST', allowlist);
+            expect(isInteractiveRescheduleAtivoPara('5511999999999')).toBe(
                 expected,
             );
         },
