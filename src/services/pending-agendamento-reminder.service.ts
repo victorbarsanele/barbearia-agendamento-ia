@@ -18,7 +18,7 @@ import { buscarPorId } from '../repositories/servico.repository';
 import { addToHistory } from './gemini.service';
 
 const DEFAULT_REMINDER_DELAY_MS = 10 * 60 * 1000;
-const DEFAULT_SAFETY_SWEEP_MS = 60 * 60 * 1000;
+const DEFAULT_SAFETY_SWEEP_MS = 6 * 60 * 60 * 1000;
 const MIN_SAFETY_SWEEP_MS = 60 * 1000;
 const TIME_ZONE = 'America/Sao_Paulo';
 

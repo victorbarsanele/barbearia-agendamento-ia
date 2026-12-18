@@ -36,7 +36,7 @@ function lerInteiro(
 
 function lerSafetySweepMs(): number {
     const recebido = process.env.AUTO_CONCLUSAO_SAFETY_SWEEP_MS;
-    if (recebido === undefined) return 60 * 60 * 1000;
+    if (recebido === undefined) return 6 * 60 * 60 * 1000;
 
     const valor = recebido.trim();
     const numero = Number(valor);

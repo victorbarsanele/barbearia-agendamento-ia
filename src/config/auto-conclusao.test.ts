@@ -21,7 +21,7 @@ describe('configuração de conclusão automática', () => {
             enabled: false,
             aPartirDe: null,
             horaLocal: 6,
-            safetySweepMs: 3600000,
+            safetySweepMs: 21600000,
             loteMaximo: 50,
             janelaEstornoHoras: 48,
         });
@@ -40,7 +40,7 @@ describe('configuração de conclusão automática', () => {
             aPartirDe: null,
             janelaEstornoHoras: 24,
             horaLocal: 7,
-            safetySweepMs: 3600000,
+            safetySweepMs: 21600000,
             loteMaximo: 20,
         });
     });
