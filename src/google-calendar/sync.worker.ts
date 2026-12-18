@@ -17,7 +17,7 @@ const ESPERA_ENTRE_EVENTOS_MS = 200;
 const RETRY_CLAIM_VAZIO_MS = 30_000;
 const MAX_TENTATIVAS = 8;
 const MAX_BACKOFF_MS = 30 * 60 * 1000;
-const DEFAULT_SAFETY_SWEEP_MS = 60 * 60 * 1000;
+const DEFAULT_SAFETY_SWEEP_MS = 6 * 60 * 60 * 1000;
 const MIN_SAFETY_SWEEP_MS = 60 * 1000;
 
 interface SyncRepository {

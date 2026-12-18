@@ -426,7 +426,7 @@ describe('scheduler do worker da outbox', () => {
     });
 
     it('valida intervalo da varredura de segurança', () => {
-        expect(__testables.getSafetySweepMs()).toBe(60 * 60_000);
+        expect(__testables.getSafetySweepMs()).toBe(6 * 60 * 60_000);
         vi.stubEnv('GOOGLE_CALENDAR_SAFETY_SWEEP_MS', '0');
         expect(__testables.getSafetySweepMs()).toBe(0);
         vi.stubEnv('GOOGLE_CALENDAR_SAFETY_SWEEP_MS', '60000');

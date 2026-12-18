@@ -58,7 +58,7 @@ Defaults below describe code behavior when a variable is unset. “Required” m
 | `HUMAN_TAKEOVER_TTL_MS`             | No       | `1800000` | Finite number `> 0`; invalid values use fallback                                                                                                | Human takeover TTL, sliding from barber's latest message. |
 | `PENDING_BOOKING_TTL_MS`            | No       | `1800000` | Finite number `> 0`; invalid values use fallback                                                                                                | Booking draft TTL.                                        |
 | `PENDING_BOOKING_REMINDER_DELAY_MS` | No       | `600000`  | Finite number `> 0`; invalid values use fallback                                                                                                | Delay before draft reminder.                              |
-| `PENDING_BOOKING_SAFETY_SWEEP_MS`   | No       | `3600000` | `0` disables; otherwise, integer `>= 60000`                                                                                                     | Safety sweep for the draft scheduler.                     |
+| `PENDING_BOOKING_SAFETY_SWEEP_MS`   | No       | `21600000`| `0` disables; otherwise, integer `>= 60000`                                                                                                     | Safety sweep for the draft scheduler.                     |
 
 ## Scheduling and lead time
 
@@ -85,7 +85,7 @@ When a customer cancels through the bot (button or text) and the appointment sta
 | `AUTO_CONCLUSAO_ENABLED`         | No               | Disabled   | Only `true` or `false`; only `true` starts the scheduler      | Enables automatic completion for package-linked appointments.                   |
 | `AUTO_CONCLUSAO_A_PARTIR_DE`     | Yes when enabled | No default | Valid local date `YYYY-MM-DD`; invalid value aborts startup   | Lower bound for eligible appointment start dates.                               |
 | `AUTO_CONCLUSAO_HORA_LOCAL`      | No               | `6`        | Integer from `0` to `23`; invalid value aborts startup        | Daily cutoff hour in `America/Sao_Paulo`.                                       |
-| `AUTO_CONCLUSAO_SAFETY_SWEEP_MS` | No               | `3600000`  | `0` disables; otherwise, integer `>= 60000`                   | Safety sweep interval for the automatic completion scheduler.                   |
+| `AUTO_CONCLUSAO_SAFETY_SWEEP_MS` | No               | `21600000` | `0` disables; otherwise, integer `>= 60000`                   | Safety sweep interval for the automatic completion scheduler.                   |
 | `AUTO_CONCLUSAO_INTERVALO_MS`    | No               | `900000`   | Deprecated and ignored; not validated and cannot fail startup | Kept for legacy configuration only; it no longer defines an execution interval. |
 | `AUTO_CONCLUSAO_LOTE_MAXIMO`     | No               | `50`       | Integer from `1` to `500`; invalid value aborts startup       | Maximum completions per cycle.                                                  |
 | `JANELA_ESTORNO_HORAS`           | No               | `48`       | Integer from `1` to `720`; invalid value aborts startup       | Window for reversing an automatic completion.                                   |
@@ -117,7 +117,7 @@ Numeric `AUDIO_*` values have no upper bound and are not required to be integers
 | `GOOGLE_CALENDAR_SYNC_ENABLED`       | No                       | Disabled   | Only exact value `true` enables synchronization                                               | Enables one-way appointment mirroring.       |
 | `GOOGLE_SERVICE_ACCOUNT_JSON_BASE64` | Yes when sync is enabled | No default | Strict Base64 round-trip; JSON must contain `client_email` with `@` and a valid `private_key` | Base64-encoded service account credentials.  |
 | `GOOGLE_CALENDAR_ID`                 | Yes when sync is enabled | No default | Must be non-empty after trimming; no additional range                                         | Dedicated calendar ID.                       |
-| `GOOGLE_CALENDAR_SAFETY_SWEEP_MS`    | No                       | `3600000`  | `0` disables; otherwise, integer `>= 60000`                                                   | Safety sweep interval for the Google outbox. |
+| `GOOGLE_CALENDAR_SAFETY_SWEEP_MS`    | No                       | `21600000` | `0` disables; otherwise, integer `>= 60000`                                                   | Safety sweep interval for the Google outbox. |
 
 ## Control and development
 

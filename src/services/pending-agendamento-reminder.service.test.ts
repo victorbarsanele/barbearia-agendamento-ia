@@ -387,6 +387,7 @@ describe('pending booking reminder job', () => {
     });
 
     it('valida o intervalo da varredura de segurança', () => {
+        expect(__testables.getSafetySweepMs()).toBe(6 * 60 * 60_000);
         vi.stubEnv('PENDING_BOOKING_SAFETY_SWEEP_MS', '0');
         expect(__testables.getSafetySweepMs()).toBe(0);
         vi.stubEnv('PENDING_BOOKING_SAFETY_SWEEP_MS', '60000');

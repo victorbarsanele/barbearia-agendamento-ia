@@ -66,7 +66,7 @@ Use defaults abaixo como comportamento do código quando variável estiver ausen
 | `HUMAN_TAKEOVER_TTL_MS`             | Não         | `1800000` | Número finito `> 0`; valor inválido usa fallback                                                                                           | TTL do takeover humano, deslizante desde última mensagem do barbeiro. |
 | `PENDING_BOOKING_TTL_MS`            | Não         | `1800000` | Número finito `> 0`; valor inválido usa fallback                                                                                           | TTL de rascunho de agendamento.                                       |
 | `PENDING_BOOKING_REMINDER_DELAY_MS` | Não         | `600000`  | Número finito `> 0`; valor inválido usa fallback                                                                                           | Atraso antes do lembrete de rascunho.                                 |
-| `PENDING_BOOKING_SAFETY_SWEEP_MS`   | Não         | `3600000` | `0` desativa; caso contrário, inteiro `>= 60000`                                                                                           | Varredura de segurança do agendador de rascunhos.                     |
+| `PENDING_BOOKING_SAFETY_SWEEP_MS`   | Não         | `21600000`| `0` desativa; caso contrário, inteiro `>= 60000`                                                                                           | Varredura de segurança do agendador de rascunhos.                     |
 
 ## Agendamento e antecedência
 
@@ -93,7 +93,7 @@ Quando o cliente desmarca pelo bot (botão ou texto) e falta no máximo o limite
 | `AUTO_CONCLUSAO_ENABLED`         | Não                | Desativada | Só `true` ou `false`; apenas `true` inicia o scheduler                   | Ativa conclusão automática de agendamentos vinculados a pacotes.                              |
 | `AUTO_CONCLUSAO_A_PARTIR_DE`     | Sim quando ativada | Sem padrão | Data local válida `YYYY-MM-DD`; inválida interrompe inicialização        | Limite inferior de data de início dos agendamentos elegíveis.                                 |
 | `AUTO_CONCLUSAO_HORA_LOCAL`      | Não                | `6`        | Inteiro entre `0` e `23`; inválido interrompe inicialização              | Hora diária do corte em `America/Sao_Paulo`.                                                  |
-| `AUTO_CONCLUSAO_SAFETY_SWEEP_MS` | Não                | `3600000`  | `0` desativa; caso contrário, inteiro `>= 60000`                         | Varredura de segurança do scheduler de conclusão automática.                                  |
+| `AUTO_CONCLUSAO_SAFETY_SWEEP_MS` | Não                | `21600000` | `0` desativa; caso contrário, inteiro `>= 60000`                         | Varredura de segurança do scheduler de conclusão automática.                                  |
 | `AUTO_CONCLUSAO_INTERVALO_MS`    | Não                | `900000`   | Depreciada e ignorada; não é validada e não causa falha de inicialização | Mantida apenas para compatibilidade de configuração antiga; não define intervalo de execução. |
 | `AUTO_CONCLUSAO_LOTE_MAXIMO`     | Não                | `50`       | Inteiro entre `1` e `500`; inválido interrompe inicialização             | Máximo de conclusões por ciclo.                                                               |
 | `JANELA_ESTORNO_HORAS`           | Não                | `48`       | Inteiro entre `1` e `720`; inválido interrompe inicialização             | Janela para estornar conclusão automática.                                                    |
@@ -130,7 +130,7 @@ Os valores numéricos de `AUDIO_*` não têm limite superior e o código não ex
 | `GOOGLE_CALENDAR_SYNC_ENABLED`       | Não                   | Desativada | Só valor exato `true` ativa sincronização                                                     | Ativa espelho unidirecional de agendamentos.          |
 | `GOOGLE_SERVICE_ACCOUNT_JSON_BASE64` | Sim quando sync ativa | Sem padrão | Base64 estrito com round-trip; JSON deve conter `client_email` com `@` e `private_key` válida | Credencial da service account codificada em Base64.   |
 | `GOOGLE_CALENDAR_ID`                 | Sim quando sync ativa | Sem padrão | Não vazia após trim; sem faixa adicional                                                      | ID da agenda dedicada.                                |
-| `GOOGLE_CALENDAR_SAFETY_SWEEP_MS`    | Não                   | `3600000`  | `0` desativa; caso contrário, inteiro `>= 60000`                                              | Intervalo da varredura de segurança da outbox Google. |
+| `GOOGLE_CALENDAR_SAFETY_SWEEP_MS`    | Não                   | `21600000` | `0` desativa; caso contrário, inteiro `>= 60000`                                              | Intervalo da varredura de segurança da outbox Google. |
 
 ## Controle e desenvolvimento
 
