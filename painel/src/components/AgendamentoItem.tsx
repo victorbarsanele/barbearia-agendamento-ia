@@ -7,11 +7,13 @@ import {
     Check,
     CheckCircle2,
     Clock,
+    MessageCircle,
     Package,
     Pencil,
     Send,
 } from 'lucide-react';
 import type { AgendamentoLista } from '../services/agendamentos.service';
+import { obterTelefoneWhatsApp } from '../utils/contatoRelatorio';
 import { formatarNumeroNoPacote } from '../utils/numeroNoPacote';
 import { infoOrigemAgendamento } from '../utils/origemAgendamento.js';
 import { podeCancelarAgendamento } from '../utils/podeCancelarAgendamento';
@@ -104,6 +106,9 @@ export function AgendamentoItem({
     const ultimoLembrete = agendamento.ultimoLembrete;
     const lembreteAceito = ultimoLembrete?.status === 'ACEITO';
     const lembretePendente = ultimoLembrete?.status === 'PENDENTE';
+    const telefoneWhatsApp = obterTelefoneWhatsApp(
+        agendamento.cliente.telefone ?? '',
+    );
     const podeEnviarLembrete =
         (agendamento.status === 'AGENDADO' ||
             agendamento.status === 'CONFIRMADO') &&
@@ -565,17 +570,43 @@ export function AgendamentoItem({
             <ConfirmDialog
                 open={confirmacaoLembreteAberta}
                 title="Enviar lembrete"
-                description="Confirme os dados antes de enviar o lembrete por WhatsApp."
+                description={
+                    telefoneWhatsApp
+                        ? 'Automático: envia a mensagem pronta e pode ter custo. Manual: abre o WhatsApp do cliente para você digitar.'
+                        : 'Automático: envia a mensagem pronta e pode ter custo.'
+                }
                 descriptionItems={[
                     `Cliente: ${agendamento.cliente.nome}`,
                     `Serviço: ${nomeDoAtendimento(agendamento)}`,
                     `Data e horário: ${formatarDataHora(agendamento.dataHoraInicio)}`,
                 ]}
-                confirmText="Enviar lembrete"
+                confirmText="Lembrete automático"
                 loadingText="Enviando..."
                 confirmVariant="primary"
                 cancelVariant="ghost"
                 loading={enviandoLembrete}
+                secondaryAction={
+                    telefoneWhatsApp &&
+                    (enviandoLembrete ? (
+                        <Button variant="outline" fullWidth disabled>
+                            Lembrete manual
+                        </Button>
+                    ) : (
+                        <a
+                            href={`https://wa.me/${telefoneWhatsApp}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setConfirmacaoLembreteAberta(false)}
+                            className="inline-flex min-h-11 w-full touch-manipulation items-center justify-center gap-2 rounded-[8px] border border-[var(--color-gold)]/80 px-3 text-sm font-semibold text-[var(--color-gold)] transition hover:bg-[var(--color-gold-muted)]"
+                        >
+                            <MessageCircle
+                                aria-hidden="true"
+                                className="h-4 w-4"
+                            />
+                            Lembrete manual
+                        </a>
+                    ))
+                }
                 onConfirm={() => void confirmarEnvioLembrete()}
                 onCancel={() => setConfirmacaoLembreteAberta(false)}
             />

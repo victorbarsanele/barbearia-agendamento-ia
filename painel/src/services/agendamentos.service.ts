@@ -47,7 +47,9 @@ export interface Agendamento {
 
 export type AgendamentoLista = Omit<Agendamento, 'cliente' | 'servico'> & {
     servicoId: string;
-    cliente: Pick<Agendamento['cliente'], 'id' | 'nome'>;
+    // Opcional: o painel pode ser publicado antes do backend que envia o telefone.
+    cliente: Pick<Agendamento['cliente'], 'id' | 'nome'> &
+        Partial<Pick<Agendamento['cliente'], 'telefone'>>;
     servico: Pick<Agendamento['servico'], 'nome' | 'duracaoMinutos' | 'preco'>;
 };
 

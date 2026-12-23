@@ -1519,7 +1519,9 @@ describe('agendamento.repository.listarComFiltros', () => {
                 where,
                 orderBy: { dataHoraInicio: 'asc' },
                 select: expect.objectContaining({
-                    cliente: { select: { id: true, nome: true } },
+                    cliente: {
+                        select: { id: true, nome: true, telefone: true },
+                    },
                     servico: {
                         select: {
                             nome: true,
