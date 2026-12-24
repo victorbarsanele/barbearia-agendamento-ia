@@ -250,7 +250,7 @@ const selectListagemComFiltros = {
     concluido: true,
     concluidoEm: true,
     concluidoPor: true,
-    cliente: { select: { id: true, nome: true } },
+    cliente: { select: { id: true, nome: true, telefone: true } },
     servico: {
         select: { nome: true, duracaoMinutos: true, preco: true },
     },

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 
@@ -17,6 +17,7 @@ interface ConfirmDialogProps {
     alertDialog?: boolean;
     restoreFocusId?: string;
     loading?: boolean;
+    secondaryAction?: ReactNode;
     onConfirm: () => void;
     onCancel: () => void;
 }
@@ -34,6 +35,7 @@ export function ConfirmDialog({
     alertDialog = false,
     restoreFocusId,
     loading = false,
+    secondaryAction,
     onConfirm,
     onCancel,
 }: ConfirmDialogProps) {
@@ -115,22 +117,31 @@ export function ConfirmDialog({
                     </ul>
                 )}
 
-                <div className="mt-5 flex justify-end gap-2">
+                <div
+                    className={`mt-5 flex gap-2 ${
+                        secondaryAction
+                            ? 'flex-col-reverse items-stretch'
+                            : 'justify-end'
+                    }`}
+                >
                     <Button
                         type="button"
                         variant={cancelVariant}
                         data-dialog-cancel
                         onClick={onCancel}
                         disabled={loading}
+                        fullWidth={Boolean(secondaryAction)}
                         className="px-3 text-sm"
                     >
                         {cancelText}
                     </Button>
+                    {secondaryAction}
                     <Button
                         type="button"
                         variant={confirmVariant}
                         onClick={onConfirm}
                         disabled={loading}
+                        fullWidth={Boolean(secondaryAction)}
                         className="px-3 text-sm"
                     >
                         {loading ? loadingText : confirmText}
