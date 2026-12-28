@@ -1,4 +1,3 @@
-◇ injected env (24) from .env // tip: ⌘ override existing { override: true }
 -- CreateEnum
 CREATE TYPE "PeriodoFilaEspera" AS ENUM ('MANHA', 'TARDE', 'NOITE', 'QUALQUER');
 
