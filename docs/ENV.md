@@ -142,3 +142,18 @@ Os valores numéricos de `AUDIO_*` não têm limite superior e o código não ex
 | `CI`                | Não                 | Ausente fora de CI                 | Valor truthy altera workers/retries e bloqueia `test.only` no Playwright | Modo de execução de CI do Playwright.                                                                                   |
 | `E2E_USER`          | Sim para E2E padrão | Sem padrão                         | Deve ser não vazia                                                       | Usuário de login E2E; pode vir de `painel/.env.e2e`.                                                                    |
 | `E2E_PASSWORD`      | Sim para E2E padrão | Sem padrão                         | Deve ser não vazia                                                       | Senha de login E2E; pode vir de `painel/.env.e2e`.                                                                      |
+
+## Fila de espera
+
+Exige `WHATSAPP_PROVIDER=ycloud`, fluxo interativo ativo e o template `oferta_fila_espera` aprovado na Meta.
+
+| Variável | Obrigatória | Padrão | Formato | Efeito |
+| --- | --- | --- | --- | --- |
+| `FILA_ESPERA_ENABLED` | Não | `false` | Ativo somente com `true` | Liga a fila de espera. |
+| `FILA_ESPERA_ALLOWLIST` | Não | vazia | Telefones separados por vírgula | Restringe a fila por telefone; vazia vale para todos. |
+| `FILA_ESPERA_PRAZO_MINUTOS` | Não | `30` | Inteiro entre `1` e `1440` | Prazo de resposta para vaga em outro dia. |
+| `FILA_ESPERA_PRAZO_MESMO_DIA_MINUTOS` | Não | `10` | Inteiro entre `1` e `1440` | Prazo de resposta para vaga no mesmo dia. |
+| `FILA_ESPERA_HORA_INICIO` | Não | `8` | Inteiro entre `0` e `23` | Primeira hora de envio, em Brasília. |
+| `FILA_ESPERA_HORA_FIM` | Não | `21` | Inteiro entre `1` e `24`, maior que o início | Hora em que os envios param. |
+
+Valor inválido interrompe a inicialização.

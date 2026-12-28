@@ -48,6 +48,7 @@ import {
     agendamentoDaTroca,
     separarSelecao,
 } from '../whatsapp/interactive-ids';
+import { listarReservasDaFila } from '../repositories/fila-espera.repository';
 import * as configuracaoAgendaRepository from '../repositories/configuracaoAgenda.repository';
 import * as agendamentoService from './agendamento.service';
 import {
@@ -149,6 +150,7 @@ const GEMINI_MODEL = 'gemini-3.1-flash-lite';
 const TIME_ZONE = agendamentoService.TIME_ZONE;
 const MAX_HISTORY_ITEMS = 20;
 const SLOT_MINUTOS = 30;
+const FIM_DOS_TEMPOS = new Date('9999-12-31T00:00:00.000Z');
 export const LIMITE_PROXIMAS_DATAS = 3;
 export const LIMITE_HORARIOS_POR_DATA = 4;
 const GEMINI_RETRY_DELAYS_MS = [2000, 4000, 8000] as const;
@@ -2180,19 +2182,21 @@ function calcularHorariosDisponiveisParaData(
 async function carregarDadosDisponibilidade(
     bloqueiosSnapshot?: BloqueiosDisponibilidade,
 ): Promise<DadosDisponibilidade> {
-    const [agendamentos, bloqueios] = await Promise.all([
+    const agora = new Date();
+    const [agendamentos, bloqueios, reservas] = await Promise.all([
         agendamentoRepository.listarTodos(),
         bloqueiosSnapshot === undefined
             ? bloqueioRepository.listarTodos()
             : Promise.resolve(bloqueiosSnapshot),
+        listarReservasDaFila(agora, FIM_DOS_TEMPOS, agora),
     ]);
     const { minAntecedenciaMinutos, ofertaFolgaMinutos } =
         getAgendamentoConfig();
 
     return {
-        agendamentos,
+        agendamentos: [...agendamentos, ...reservas],
         bloqueios,
-        agora: new Date(),
+        agora,
         configuracaoAntecedencia: {
             minAntecedenciaMinutos,
             ofertaFolgaMinutos,
@@ -2260,7 +2264,13 @@ async function carregarSnapshotDisponibilidadeNaJanela(
         somarDiasAChaveData(horizonteAte, 1),
         0,
     );
-    const [configuracao, bloqueios, agendamentos, servico] = await Promise.all([
+    const [
+        configuracao,
+        bloqueios,
+        agendamentosDaJanela,
+        servico,
+        reservas,
+    ] = await Promise.all([
         options.configuracaoSnapshot === undefined
             ? carregarConfiguracao()
             : Promise.resolve(options.configuracaoSnapshot),
@@ -2269,7 +2279,13 @@ async function carregarSnapshotDisponibilidadeNaJanela(
             : Promise.resolve(options.bloqueiosSnapshot),
         agendamentoRepository.listarAgendamentosAtivosNaJanela(inicio, fim),
         buscarSelecao(servicoId),
+        listarReservasDaFila(inicio, fim, agora),
     ]);
+    // Oferta da fila em aberto segura o horário como se já estivesse agendado.
+    const agendamentos =
+        reservas.length > 0
+            ? [...agendamentosDaJanela, ...reservas]
+            : agendamentosDaJanela;
     const { minAntecedenciaMinutos, ofertaFolgaMinutos } =
         getAgendamentoConfig();
     const agendamentoId = agendamentoDaTroca(servicoId);
@@ -2418,6 +2434,16 @@ export interface OpcoesDiasDisponiveisInterativos {
     aPartirDe?: string;
     /** Máximo de dias devolvidos (padrão 9). */
     limite?: number;
+    /** Calcula também os dias lotados do horizonte, para a fila de espera. */
+    incluirLotados?: boolean;
+}
+
+export type PeriodoDoDia = 'm' | 't' | 'n';
+
+export interface DiaLotadoInterativo {
+    data: string;
+    /** Períodos em que o serviço caberia se a agenda do dia estivesse vazia. */
+    periodos: PeriodoDoDia[];
 }
 
 export interface ResultadoDiasDisponiveisInterativos {
@@ -2429,6 +2455,7 @@ export interface ResultadoDiasDisponiveisInterativos {
     horizonteAte?: string;
     diaSelecionadoDisponivel?: boolean;
     mensagemBloqueioTotal?: string;
+    diasLotados?: DiaLotadoInterativo[];
 }
 
 export interface ResultadoHorariosDiaInterativo {
@@ -2541,6 +2568,47 @@ export function calcularHorariosDoDiaPuro(
         dados.configuracaoAntecedencia,
         dados.inicioAtual,
     ).horarios;
+}
+
+export function periodoDoHorario(horario: string): PeriodoDoDia {
+    const hora = Number(horario.slice(0, 2));
+    return hora < 12 ? 'm' : hora < 18 ? 't' : 'n';
+}
+
+/**
+ * Lotado é o dia sem horário que teria algum com a agenda vazia. Assim, folga,
+ * bloqueio, almoço e falta de antecedência não passam por lotação.
+ */
+export function calcularDiasLotadosPuro(
+    inicio: string,
+    fim: string,
+    configuracao: HorarioFuncionamentoConfig[],
+    servico: ServicoParaDisponibilidade,
+    dados: DadosDisponibilidade,
+): DiaLotadoInterativo[] {
+    const lotados: DiaLotadoInterativo[] = [];
+    for (let data = inicio; data <= fim; data = somarDiasAChaveData(data, 1)) {
+        const date = parseDateOnly(data);
+        if (
+            !date ||
+            calcularPeriodoBloqueado(data, configuracao, dados.bloqueios)
+                .bloqueado ||
+            calcularHorariosDoDiaPuro(data, date, configuracao, servico, dados)
+                .length > 0
+        ) {
+            continue;
+        }
+        const periodos = new Set(
+            calcularHorariosDoDiaPuro(data, date, configuracao, servico, {
+                ...dados,
+                agendamentos: [],
+            }).map(periodoDoHorario),
+        );
+        if (periodos.size > 0) {
+            lotados.push({ data, periodos: [...periodos] });
+        }
+    }
+    return lotados;
 }
 
 export async function calcularHorariosDiaInterativo(
@@ -2858,6 +2926,17 @@ export async function calcularDiasDisponiveisInterativos(
             ? {}
             : { diaSelecionadoDisponivel }),
         ...(mensagemBloqueioTotal ? { mensagemBloqueioTotal } : {}),
+        ...(opcoes.incluirLotados
+            ? {
+                  diasLotados: calcularDiasLotadosPuro(
+                      hoje,
+                      horizonteAte,
+                      configuracao,
+                      servico,
+                      dados,
+                  ),
+              }
+            : {}),
     };
 }
 

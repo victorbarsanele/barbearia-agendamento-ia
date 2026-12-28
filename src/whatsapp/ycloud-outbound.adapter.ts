@@ -16,7 +16,7 @@ export interface YCloudTemplateParameter {
 export interface YCloudTemplateButtonComponent {
     type: 'button';
     sub_type: 'quick_reply';
-    index: 0 | 1;
+    index: 0 | 1 | 2;
     parameters: [{ type: 'payload'; payload: string }];
 }
 

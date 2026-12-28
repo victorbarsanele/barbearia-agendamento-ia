@@ -1,3 +1,4 @@
+import { isFilaEsperaEnabled } from '../config/fila-espera';
 import { normalizarTelefone } from '../utils/telefone';
 import { validateWhatsAppAllowlist } from './allowlist';
 import { canonicalizeYCloudPhone } from './ycloud-inbound.adapter';
@@ -87,6 +88,22 @@ export function isInteractiveRescheduleAtivoPara(telefone: string): boolean {
             process.env.WHATSAPP_INTERACTIVE_RESCHEDULE_ALLOWLIST,
             telefone,
         )
+    );
+}
+
+/**
+ * Fila de espera. Desligada por padrão; a oferta depende de template da YCloud e
+ * a escolha entre trocar e manter o horário, do fluxo interativo.
+ */
+export function isFilaEsperaAtivaPara(telefone: string): boolean {
+    return (
+        isFilaEsperaEnabled() &&
+        getWhatsAppProvider() === 'ycloud' &&
+        telefoneNaAllowlistDaFlag(
+            process.env.FILA_ESPERA_ALLOWLIST,
+            telefone,
+        ) &&
+        interactiveAtivoPara(telefone).ativo
     );
 }
 
