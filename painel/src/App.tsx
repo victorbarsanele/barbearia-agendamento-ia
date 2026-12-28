@@ -7,6 +7,7 @@ import { LoginPage } from './pages/LoginPage';
 import { BloqueiosPage } from './pages/BloqueiosPage';
 import { HorariosFuncionamentoPage } from './pages/HorariosFuncionamentoPage';
 import { HorizonteAgendaPage } from './pages/HorizonteAgendaPage';
+import { FilaEsperaPage } from './pages/FilaEsperaPage';
 import { NumerosIgnoradosPage } from './pages/NumerosIgnoradosPage';
 
 const NovoAgendamentoPage = lazy(() =>
@@ -155,6 +156,16 @@ function App() {
                         <ProtectedRoute>
                             <MainRouteLayout>
                                 <HorizonteAgendaPage />
+                            </MainRouteLayout>
+                        </ProtectedRoute>
+                    }
+                />
+                <Route
+                    path="/fila-espera"
+                    element={
+                        <ProtectedRoute>
+                            <MainRouteLayout>
+                                <FilaEsperaPage />
                             </MainRouteLayout>
                         </ProtectedRoute>
                     }

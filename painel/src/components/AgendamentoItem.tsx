@@ -21,6 +21,7 @@ import { formatarPrecoBRL } from '../utils/preco';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
+import { Checkbox } from './ui/Checkbox';
 import { ConfirmDialog } from './ConfirmDialog';
 import { NumeroPacoteModal } from './NumeroPacoteModal';
 import { IconButton } from './ui/IconButton';
@@ -34,7 +35,12 @@ interface AgendamentoItemProps {
         id: string,
         notificarCliente: boolean,
         aplicarParaLote: boolean,
+        oferecerFila: boolean,
     ) => Promise<void>;
+    /** Clientes na fila de espera do dia deste agendamento. */
+    esperandoNoDia: number;
+    /** Há fila em qualquer dia: uma sequência pode liberar vários. */
+    haFila: boolean;
     cancelando: boolean;
     onConcluir: (id: string, aplicarParaLote: boolean) => Promise<void>;
     concluindo: boolean;
@@ -66,6 +72,8 @@ export function AgendamentoItem({
     valorVisivel,
     onEditar,
     onCancelar,
+    esperandoNoDia,
+    haFila,
     cancelando,
     onConcluir,
     concluindo,
@@ -78,6 +86,7 @@ export function AgendamentoItem({
     const [confirmacaoConclusaoAberta, setConfirmacaoConclusaoAberta] =
         useState(false);
     const [notificarCliente, setNotificarCliente] = useState(false);
+    const [oferecerFila, setOferecerFila] = useState(false);
     const [aplicarParaLoteCancelar, setAplicarParaLoteCancelar] =
         useState(false);
     const [aplicarParaLoteConcluir, setAplicarParaLoteConcluir] =
@@ -115,7 +124,12 @@ export function AgendamentoItem({
         new Date(agendamento.dataHoraInicio).getTime() > agora &&
         !lembreteAceito;
 
+    const mostrarOfertaFila =
+        new Date(agendamento.dataHoraInicio).getTime() > agora &&
+        (esperandoNoDia > 0 || (aplicarParaLoteCancelar && haFila));
+
     const abrirConfirmacao = () => {
+        setOferecerFila(false);
         setConfirmacaoAberta(true);
     };
 
@@ -132,6 +146,7 @@ export function AgendamentoItem({
             agendamento.id,
             notificarCliente,
             aplicarParaLoteCancelar,
+            mostrarOfertaFila && oferecerFila,
         );
         setConfirmacaoAberta(false);
     };
@@ -447,6 +462,17 @@ export function AgendamentoItem({
                                     agendamentos da sequência também?
                                 </span>
                             </label>
+                        )}
+
+                        {mostrarOfertaFila && (
+                            <Checkbox
+                                checked={oferecerFila}
+                                onChange={setOferecerFila}
+                            >
+                                {aplicarParaLoteCancelar
+                                    ? 'Oferecer as vagas à fila de espera'
+                                    : `Oferecer à fila de espera (${esperandoNoDia})`}
+                            </Checkbox>
                         )}
 
                         <div className="flex flex-col gap-2 sm:flex-row">

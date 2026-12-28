@@ -15,6 +15,10 @@ import {
     listarAgendamentos,
     type AgendamentoLista,
 } from '../services/agendamentos.service';
+import {
+    listarFilaEsperaOuVazia,
+    type EntradaFilaEspera,
+} from '../services/filaEspera.service';
 
 const TIME_ZONE = 'America/Sao_Paulo';
 
@@ -115,6 +119,7 @@ export function AgendamentosPage() {
         : getHojeDateKey();
 
     const [agendamentos, setAgendamentos] = useState<AgendamentoLista[]>([]);
+    const [fila, setFila] = useState<EntradaFilaEspera[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
     const [agora, setAgora] = useState(() => Date.now());
     const [erro, setErro] = useState<string | null>(null);
@@ -172,6 +177,20 @@ export function AgendamentosPage() {
         };
     }, [dataSelecionadaKey]);
 
+    useEffect(() => {
+        let ativo = true;
+        void listarFilaEsperaOuVazia().then((resultado) => {
+            if (ativo) setFila(resultado);
+        });
+        return () => {
+            ativo = false;
+        };
+    }, [dataSelecionadaKey]);
+
+    const esperandoNoDia = fila.filter(
+        (entrada) => entrada.data === dataSelecionadaKey,
+    ).length;
+
     const dataSelecionadaLabel = useMemo(
         () => formatarDataCompleta(dataSelecionadaKey),
         [dataSelecionadaKey],
@@ -194,6 +213,7 @@ export function AgendamentosPage() {
             id: string,
             notificarCliente: boolean,
             aplicarParaLote: boolean,
+            oferecerFila: boolean,
         ) => {
             setCancelandoId(id);
             setErro(null);
@@ -202,6 +222,7 @@ export function AgendamentosPage() {
                 await cancelarAgendamento(id, {
                     notificarCliente,
                     aplicarParaLote,
+                    ...(oferecerFila ? { oferecerFila: true } : {}),
                 });
                 const listaAtualizada = await listarAgendamentos(
                     filtrosDoDia(dataSelecionadaKey),
@@ -446,6 +467,8 @@ export function AgendamentosPage() {
                             agendamento={agendamento}
                             onEditar={handleEditar}
                             onCancelar={handleCancelar}
+                            esperandoNoDia={esperandoNoDia}
+                            haFila={fila.length > 0}
                             cancelando={cancelandoId === agendamento.id}
                             onConcluir={handleConcluir}
                             concluindo={concluindoId === agendamento.id}

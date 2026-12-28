@@ -1,6 +1,10 @@
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from '../lib/app-error';
+import {
+    observarFilaEspera,
+    type EventoFilaEspera,
+} from '../lib/fila-espera-events';
 
 const serviceMocks = vi.hoisted(() => ({
     criar: vi.fn(),
@@ -706,4 +710,105 @@ describe('PATCH /agendamentos/:id/numero-pacote', () => {
             ).not.toHaveBeenCalled();
         },
     );
+});
+
+describe('oferecer horário liberado à fila de espera', () => {
+    let app: ReturnType<typeof Fastify>;
+    const eventos: EventoFilaEspera[] = [];
+    let parar: () => void;
+    const horario = (id: string, dia: string) => ({
+        id,
+        dataHoraInicio: new Date(`${dia}T15:00:00-03:00`),
+        dataHoraFim: new Date(`${dia}T15:30:00-03:00`),
+    });
+    const vaga = (dia: string) => ({
+        tipo: 'vaga-aberta',
+        inicio: new Date(`${dia}T15:00:00-03:00`),
+        fim: new Date(`${dia}T15:30:00-03:00`),
+    });
+    const cancelar = (payload: Record<string, unknown>) =>
+        app.inject({ method: 'DELETE', url: '/agendamentos/ag1', payload });
+    const atualizar = (payload: Record<string, unknown>) =>
+        app.inject({
+            method: 'PUT',
+            url: '/agendamentos/ag1',
+            payload: {
+                clienteId: 'cliente-1',
+                servicoId: 'servico-1',
+                dataHoraInicio: '2099-01-06T15:00:00-03:00',
+                status: 'AGENDADO',
+                ...payload,
+            },
+        });
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        eventos.length = 0;
+        parar = observarFilaEspera((evento) => eventos.push(evento));
+        serviceMocks.cancelar.mockResolvedValue({
+            ...horario('ag1', '2099-01-05'),
+            agendamentosAfetados: [],
+        });
+        serviceMocks.buscarPorId.mockImplementation(async (id: string) =>
+            horario(id, id === 'ag1' ? '2099-01-05' : '2099-01-12'),
+        );
+        serviceMocks.atualizar.mockResolvedValue(horario('ag1', '2099-01-06'));
+        app = Fastify();
+        await app.register(agendamentoRoutes);
+    });
+    afterEach(async () => {
+        parar();
+        await app.close();
+    });
+
+    it('só oferece quando o barbeiro marca a opção', async () => {
+        expect((await cancelar({})).statusCode).toBe(200);
+        expect((await atualizar({})).statusCode).toBe(200);
+        expect(eventos).toEqual([]);
+
+        await cancelar({ oferecerFila: true });
+        expect(eventos).toEqual([vaga('2099-01-05')]);
+    });
+
+    it('no lote, oferece o horário de cada agendamento cancelado', async () => {
+        serviceMocks.cancelar.mockResolvedValue({
+            ...horario('ag1', '2099-01-05'),
+            agendamentosAfetados: ['ag2'],
+        });
+        await cancelar({ oferecerFila: true, aplicarParaLote: true });
+        expect(eventos).toEqual([vaga('2099-01-05'), vaga('2099-01-12')]);
+    });
+
+    it('falha ao ler o lote não vira erro do cancelamento', async () => {
+        vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
+        serviceMocks.cancelar.mockResolvedValue({
+            ...horario('ag1', '2099-01-05'),
+            agendamentosAfetados: ['ag2'],
+        });
+        serviceMocks.buscarPorId.mockRejectedValue(new Error('banco'));
+        expect((await cancelar({ oferecerFila: true })).statusCode).toBe(200);
+    });
+
+    it('horário que já passou não é oferecido', async () => {
+        serviceMocks.cancelar.mockResolvedValue({
+            ...horario('ag1', '2020-01-06'),
+            agendamentosAfetados: [],
+        });
+        await cancelar({ oferecerFila: true });
+        expect(eventos).toEqual([]);
+    });
+
+    it('na remarcação, oferece o horário antigo e não repassa a opção', async () => {
+        await atualizar({ oferecerFila: true });
+        expect(eventos).toEqual([vaga('2099-01-05')]);
+        expect(serviceMocks.atualizar.mock.calls[0]![1]).not.toHaveProperty(
+            'oferecerFila',
+        );
+    });
+
+    it('edição sem mudança de horário não oferece', async () => {
+        serviceMocks.atualizar.mockResolvedValue(horario('ag1', '2099-01-05'));
+        await atualizar({ oferecerFila: true });
+        expect(eventos).toEqual([]);
+    });
 });

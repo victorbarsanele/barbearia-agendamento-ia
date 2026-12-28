@@ -1,6 +1,7 @@
 import { StatusAgendamento } from '@prisma/client';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from '../lib/app-error';
+import { notificarFilaEspera } from '../lib/fila-espera-events';
 import * as agendamentoService from '../services/agendamento.service';
 import { enviarLembreteAgendamento } from '../services/lembrete-agendamento.service';
 
@@ -24,12 +25,14 @@ interface AtualizarAgendamentoBody {
     dataHoraInicio: string;
     status: StatusAgendamento;
     notificarCliente?: boolean;
+    oferecerFila?: boolean;
     permitirForaDoExpediente?: boolean;
     permitirEncaixe?: boolean;
 }
 
 interface CancelarAgendamentoBody {
     notificarCliente?: boolean;
+    oferecerFila?: boolean;
     aplicarParaLote?: boolean;
 }
 
@@ -80,6 +83,33 @@ function handleError(error: unknown, reply: FastifyReply): void {
         });
     } else {
         void reply.status(500).send({ message: 'Erro interno do servidor.' });
+    }
+}
+
+function oferecerHorarioParaFila(agendamento: {
+    dataHoraInicio: Date;
+    dataHoraFim: Date;
+}): void {
+    if (agendamento.dataHoraInicio.getTime() <= Date.now()) {
+        return;
+    }
+    notificarFilaEspera({
+        tipo: 'vaga-aberta',
+        inicio: agendamento.dataHoraInicio,
+        fim: agendamento.dataHoraFim,
+    });
+}
+
+/** O cancelamento já foi gravado: falha aqui não pode virar erro para o barbeiro. */
+async function oferecerLoteParaFila(ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+        try {
+            oferecerHorarioParaFila(await agendamentoService.buscarPorId(id));
+        } catch {
+            console.error('[FILA ESPERA] Falha ao oferecer vaga do lote.', {
+                agendamentoId: id,
+            });
+        }
     }
 }
 
@@ -196,16 +226,29 @@ export async function atualizar(
     reply: FastifyReply,
 ): Promise<void> {
     try {
+        const { oferecerFila, ...dados } = request.body;
+        // O horário antigo só existe antes da gravação.
+        const anterior =
+            oferecerFila === true
+                ? await agendamentoService.buscarPorId(request.params.id)
+                : null;
         const agendamento = await agendamentoService.atualizar(
             request.params.id,
             {
-                ...request.body,
+                ...dados,
                 permitirForaDoExpediente:
                     request.body.permitirForaDoExpediente === true,
                 permitirEncaixe: request.body.permitirEncaixe === true,
                 origem: 'PAINEL',
             },
         );
+        if (
+            anterior &&
+            anterior.dataHoraInicio.getTime() !==
+                agendamento.dataHoraInicio.getTime()
+        ) {
+            oferecerHorarioParaFila(anterior);
+        }
         void reply.send(complementarAgendamento(agendamento));
     } catch (error) {
         handleError(error, reply);
@@ -225,6 +268,10 @@ export async function cancelar(
             request.body?.notificarCliente === true,
             request.body?.aplicarParaLote === true,
         );
+        if (request.body?.oferecerFila === true) {
+            oferecerHorarioParaFila(agendamento);
+            await oferecerLoteParaFila(agendamento.agendamentosAfetados);
+        }
         void reply.send(complementarAgendamento(agendamento));
     } catch (error) {
         handleError(error, reply);

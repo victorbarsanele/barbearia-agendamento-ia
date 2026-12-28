@@ -100,12 +100,14 @@ export interface AtualizarAgendamentoPayload {
     status: StatusAgendamento;
     pacoteId?: string;
     notificarCliente?: boolean;
+    oferecerFila?: boolean;
     permitirForaDoExpediente?: boolean;
     permitirEncaixe?: boolean;
 }
 
 export interface CancelarAgendamentoPayload {
     notificarCliente?: boolean;
+    oferecerFila?: boolean;
     aplicarParaLote?: boolean;
 }
 
