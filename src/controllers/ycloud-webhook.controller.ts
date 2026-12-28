@@ -23,6 +23,7 @@ import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import { numeroEstaIgnorado } from '../services/numero-ignorado-whatsapp.service';
 import { getReativacaoRepository } from '../repositories/reativacao.repository';
 import { processarCliqueLembrete } from '../services/lembrete-agendamento.service';
+import { processarCliqueOferta } from '../services/fila-espera-atendimento.service';
 import { runExclusive } from '../utils/phone-queue';
 import {
     REATIVACAO_TEXTO_CONFIRMACAO_OPTOUT,
@@ -242,18 +243,16 @@ export async function receberYCloudWebhook(
         message.kind === 'button_reply'
             ? (message.buttonReply?.action ?? null)
             : null;
-    const lembreteAction =
-        typeof reativacaoAction === 'object' &&
-        reativacaoAction?.type === 'lembrete'
-            ? reativacaoAction
-            : null;
+    // Ações com ID próprio (lembrete e fila de espera) são resolvidas pelo backend.
+    const acaoDeTemplate =
+        typeof reativacaoAction === 'object' ? reativacaoAction : null;
     const interactiveDecision =
         message.kind === 'interactive_reply'
             ? interactiveAtivoPara(message.phone ?? '')
             : null;
     const interactiveAllowedForSender = interactiveDecision?.ativo ?? false;
 
-    if (lembreteAction && message.phone) {
+    if (acaoDeTemplate && message.phone) {
         try {
             await runExclusive(message.phone, async () => {
                 if (
@@ -266,11 +265,15 @@ export async function receberYCloudWebhook(
                     return;
                 }
 
-                const resposta = await processarCliqueLembrete(
-                    message.phone!,
-                    lembreteAction,
-                );
-                await sendWhatsAppText(message.phone!, resposta);
+                if (acaoDeTemplate.type === 'fila-espera') {
+                    await processarCliqueOferta(message.phone!, acaoDeTemplate);
+                } else {
+                    const resposta = await processarCliqueLembrete(
+                        message.phone!,
+                        acaoDeTemplate,
+                    );
+                    await sendWhatsAppText(message.phone!, resposta);
+                }
                 if (message.messageId) {
                     await registrarMensagemProcessada(
                         message.provider,
@@ -280,7 +283,7 @@ export async function receberYCloudWebhook(
             });
         } catch {
             console.error(
-                '[YCLOUD WEBHOOK] Falha ao processar quick reply de lembrete.',
+                `[YCLOUD WEBHOOK] Falha ao processar quick reply de ${acaoDeTemplate.type}.`,
             );
             void reply.status(500).send({ ok: false });
             return;

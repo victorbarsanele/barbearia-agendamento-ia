@@ -44,6 +44,14 @@ const meusHorariosMocks = vi.hoisted(() => ({
     perguntarTroca: vi.fn(),
     validarTroca: vi.fn(),
 }));
+const filaMocks = vi.hoisted(() => ({
+    entrar: vi.fn(),
+    enviarDiasLotados: vi.fn(),
+    oferecer: vi.fn(),
+    processarAcao: vi.fn(),
+    processarNome: vi.fn(),
+    aceitarPorTexto: vi.fn(),
+}));
 const MockAudioQueueFullError = vi.hoisted(
     () =>
         class extends Error {
@@ -66,6 +74,15 @@ vi.mock('./gemini.service', () => ({
     sendWhatsAppText: vi.fn(),
     tentarResumoDeterministicoInterativo: interactiveMocks.deterministicSummary,
     transcreverAudio: vi.fn(),
+}));
+
+vi.mock('./fila-espera-atendimento.service', () => ({
+    entrarNaFila: filaMocks.entrar,
+    enviarDiasLotados: filaMocks.enviarDiasLotados,
+    oferecerFila: filaMocks.oferecer,
+    processarAcaoFila: filaMocks.processarAcao,
+    processarNomeDaFila: filaMocks.processarNome,
+    tentarAceitePorTexto: filaMocks.aceitarPorTexto,
 }));
 
 vi.mock('./interactive-my-appointments.service', () => ({
@@ -3390,5 +3407,154 @@ describe('menu de serviços no lugar da pergunta do Gemini', () => {
         await processarMensagemRecebida(criarMensagem('qual o valor da barba?'));
 
         expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+});
+
+describe('fila de espera', () => {
+    const servico = criarServico();
+    const id = servico.id as string;
+    const dias = (quantidade: number) =>
+        Array.from({ length: quantidade }, (_, indice) => ({
+            data: `2027-01-${String(indice + 10)}`,
+            diaSemana: 'segunda-feira',
+            quantidadeHorarios: 2,
+        }));
+    const simularDias = (
+        quantidade: number,
+        diasLotados?: Array<{ data: string; periodos: ['m'] }>,
+    ) =>
+        vi.mocked(calcularDiasDisponiveisInterativos).mockResolvedValue({
+            servico: servico as never,
+            dias: dias(quantidade),
+            ...(diasLotados ? { diasLotados } : {}),
+        });
+    const lotado = [{ data: '2027-01-05', periodos: ['m'] as ['m'] }];
+    const idsDasLinhas = () =>
+        (
+            interactiveMocks.send.mock.lastCall![1] as {
+                rows: Array<{ id: string }>;
+            }
+        ).rows.map((linha) => linha.id);
+
+    beforeEach(() => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_PROVIDER', 'ycloud');
+        vi.stubEnv('FILA_ESPERA_ENABLED', 'true');
+        vi.stubEnv('FILA_ESPERA_ALLOWLIST', '');
+        filaMocks.aceitarPorTexto.mockResolvedValue(false);
+        filaMocks.oferecer.mockResolvedValue(false);
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([
+        [8, 8, false],
+        [9, 7, true],
+        [10, 7, true],
+    ])(
+        'com dia lotado e %i dias livres: mostra %i, sem passar de 10 linhas',
+        async (quantidade, visiveis, temMais) => {
+            simularDias(quantidade, lotado);
+            await processarMensagemRecebida(criarReplyInterativo(`svc:${id}`));
+
+            const ids = idsDasLinhas();
+            expect(ids.length).toBeLessThanOrEqual(10);
+            expect(
+                ids.filter((linha) => /^dia:c\w+:\d{8}$/.test(linha)),
+            ).toHaveLength(visiveis);
+            expect(ids.some((linha) => linha.startsWith('dmais:'))).toBe(
+                temMais,
+            );
+            expect(ids).toContain(`fila:dias:${id}`);
+            expect(ids.at(-1)).toBe(`dia:outra:${id}`);
+        },
+    );
+
+    it('sem dia lotado a lista não muda', async () => {
+        simularDias(9, []);
+        await processarMensagemRecebida(criarReplyInterativo(`svc:${id}`));
+
+        expect(idsDasLinhas()).toHaveLength(10);
+        expect(idsDasLinhas()).not.toContain(`fila:dias:${id}`);
+    });
+
+    it('sem nenhum dia livre, mostra os dias lotados', async () => {
+        simularDias(0, lotado);
+        await processarMensagemRecebida(criarReplyInterativo(`svc:${id}`));
+
+        expect(filaMocks.enviarDiasLotados).toHaveBeenCalledWith(
+            phone,
+            id,
+            lotado,
+            expect.any(String),
+        );
+    });
+
+    it('dia que lotou depois da lista oferece a fila', async () => {
+        filaMocks.oferecer.mockResolvedValue(true);
+        interactiveMocks.calcularHorariosDia.mockResolvedValue({
+            status: 'ok',
+            servico,
+            data: '2027-01-05',
+            horarios: [],
+        });
+        await processarMensagemRecebida(
+            criarReplyInterativo(`dia:${id}:20270105`),
+        );
+
+        expect(filaMocks.oferecer).toHaveBeenCalledWith(
+            phone,
+            id,
+            '2027-01-05',
+        );
+        expect(sendWhatsAppText).not.toHaveBeenCalled();
+        expect(interactiveMocks.send).not.toHaveBeenCalled();
+    });
+
+    it('dia que deixou de estar lotado mostra os horários', async () => {
+        filaMocks.processarAcao.mockResolvedValue('nao_lotado');
+        interactiveMocks.calcularHorariosDia.mockResolvedValue({
+            status: 'ok',
+            servico,
+            data: '2027-01-05',
+            horarios: ['10:00'],
+        });
+        await processarMensagemRecebida(
+            criarReplyInterativo(`fila:dia:${id}:20270105`),
+        );
+
+        expect(idsDasLinhas()).toContain(`hor:${id}:202701051000`);
+    });
+
+    it('pedido em texto livre segue para a fila', async () => {
+        filaMocks.entrar.mockResolvedValue('respondido');
+        vi.mocked(processarMensagemWhatsapp).mockResolvedValue({
+            filaEspera: { servicoId: id, data: '2027-01-05' },
+        });
+        await processarMensagemRecebida(criarMensagem('pode me por na fila'));
+
+        expect(filaMocks.entrar).toHaveBeenCalledWith(phone, id, '2027-01-05');
+    });
+
+    it('aceite em texto não chega ao Gemini', async () => {
+        filaMocks.aceitarPorTexto.mockResolvedValue(true);
+        await processarMensagemRecebida(criarMensagem('sim'));
+
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
+    });
+
+    it('nome pedido pela fila é tratado antes do Gemini', async () => {
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId: id,
+            data: '2027-01-05',
+            etapa: 'nome_fila',
+        });
+        filaMocks.processarNome.mockResolvedValue(true);
+        await processarMensagemRecebida(criarMensagem('Bruno Lima'));
+
+        expect(filaMocks.processarNome).toHaveBeenCalledWith(
+            phone,
+            'Bruno Lima',
+        );
+        expect(processarMensagemWhatsapp).not.toHaveBeenCalled();
     });
 });

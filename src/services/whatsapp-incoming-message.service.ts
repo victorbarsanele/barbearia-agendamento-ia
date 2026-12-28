@@ -53,6 +53,7 @@ import {
     isInteractiveMyAppointmentsAtivoPara,
     isInteractiveRescheduleAtivoPara,
     interactiveAtivoPara,
+    isFilaEsperaAtivaPara,
     type WhatsAppInteractiveDecision,
 } from '../whatsapp/config';
 import * as servicoRepository from '../repositories/servico.repository';
@@ -62,6 +63,7 @@ import {
     decodeInteractiveAction,
     encodeInteractiveAction,
     isAppointmentAction,
+    isWaitlistAction,
     selecaoDeTroca,
     type DecodedInteractiveAction,
 } from '../whatsapp/interactive-ids';
@@ -97,6 +99,9 @@ import {
     INTERACTIVE_STALE_DAY_TEXT,
     INTERACTIVE_STALE_SLOT_TEXT,
     RESCHEDULE_REFUSED_TEXT,
+    WAITLIST_FAILED_TEXT,
+    WAITLIST_ROW_DESCRIPTION,
+    WAITLIST_ROW_TITLE,
 } from '../whatsapp/interactive-booking-constants';
 import { detectarSaudacaoPura } from '../whatsapp/interactive-greeting';
 import { normalizarSemAcentos } from '../utils/nome-cliente';
@@ -105,6 +110,14 @@ import {
     ttlConfigurado,
 } from './interactive-flow-state.store';
 import type { GeminiUsageContext } from './gemini-usage';
+import {
+    entrarNaFila,
+    enviarDiasLotados,
+    oferecerFila,
+    processarAcaoFila,
+    processarNomeDaFila,
+    tentarAceitePorTexto,
+} from './fila-espera-atendimento.service';
 import {
     confirmarTroca,
     enviarMeusHorarios,
@@ -625,6 +638,26 @@ async function processarAcaoInterativa(
         return;
     }
 
+    if (isWaitlistAction(action)) {
+        INTERACTIVE_DATA_PENDENTE.delete(phone);
+        if ((await processarAcaoFila(phone, action)) === 'respondido') {
+            return;
+        }
+        // O dia não está mais lotado: segue para o agendamento normal.
+        if (action.type === 'waitlist-days') {
+            await atualizarListaDias(phone, action.serviceId);
+        } else if ('date' in action) {
+            await mostrarHorariosDia(
+                phone,
+                await calcularHorariosDiaInterativo(
+                    action.serviceId,
+                    `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`,
+                ),
+            );
+        }
+        return;
+    }
+
     if (action.type === 'service') {
         const dataPendente = consumirDataPendente(phone);
         if (dataPendente) {
@@ -652,6 +685,7 @@ async function processarAcaoInterativa(
         try {
             const data = `${action.date.slice(0, 4)}-${action.date.slice(4, 6)}-${action.date.slice(6, 8)}`;
             const disponibilidade = await buscarPaginaDias(
+                phone,
                 action.serviceId,
                 data,
             );
@@ -844,12 +878,14 @@ async function processarAcaoInterativa(
 }
 
 function buscarPaginaDias(
+    phone: string,
     servicoId: string,
     aPartirDe?: string,
 ): ReturnType<typeof calcularDiasDisponiveisInterativos> {
     return calcularDiasDisponiveisInterativos(servicoId, undefined, {
         limite: INTERACTIVE_DAY_LOOKAHEAD,
         ...(aPartirDe === undefined ? {} : { aPartirDe }),
+        ...(isFilaEsperaAtivaPara(phone) ? { incluirLotados: true } : {}),
     });
 }
 
@@ -861,10 +897,21 @@ async function enviarListaDias(
     dados?: Awaited<ReturnType<typeof calcularDiasDisponiveisInterativos>>,
     aviso?: string,
 ): Promise<void> {
-    const disponibilidade = dados ?? (await buscarPaginaDias(servico.id));
+    const disponibilidade = 
+        dados ?? (await buscarPaginaDias(phone, servico.id));
     if (disponibilidade.mensagemBloqueioTotal) {
         getInteractiveFlowStateStore().clear(phone);
         await sendWhatsAppText(phone, disponibilidade.mensagemBloqueioTotal);
+        return;
+    }
+    const diasLotados = disponibilidade.diasLotados ?? [];
+    if (disponibilidade.dias.length === 0 && diasLotados.length > 0) {
+        await enviarDiasLotados(
+            phone,
+            servico.id,
+            diasLotados,
+            INTERACTIVE_NO_AVAILABLE_DAYS_TEXT,
+        );
         return;
     }
     if (disponibilidade.dias.length === 0) {
@@ -874,10 +921,13 @@ async function enviarListaDias(
     }
 
     // Até 9 dias cabem com "Outro dia"; com mais, 8 dias + "Mais dias" + "Outro dia" (10 rows).
+    // A linha da fila de espera, quando há dia lotado, ocupa o lugar de um dia.
+    const linhasDaFila = diasLotados.length > 0 ? 1 : 0;
     const temMais =
-        disponibilidade.dias.length > INTERACTIVE_DIRECT_LIST_MAX_DAYS;
+        disponibilidade.dias.length >
+        INTERACTIVE_DIRECT_LIST_MAX_DAYS - linhasDaFila;
     const diasVisiveis = temMais
-        ? disponibilidade.dias.slice(0, INTERACTIVE_DAY_PAGE_SIZE)
+        ? disponibilidade.dias.slice(0, INTERACTIVE_DAY_PAGE_SIZE - linhasDaFila)
         : disponibilidade.dias;
     const rows = diasVisiveis.map((dia) => ({
         id: encodeInteractiveAction({
@@ -901,6 +951,16 @@ async function enviarListaDias(
             }),
             title: INTERACTIVE_MORE_DAYS_TITLE,
             description: '',
+        });
+    }
+    if (linhasDaFila > 0) {
+        rows.push({
+            id: encodeInteractiveAction({
+                type: 'waitlist-days',
+                serviceId: servico.id,
+            }),
+            title: WAITLIST_ROW_TITLE,
+            description: WAITLIST_ROW_DESCRIPTION,
         });
     }
     rows.push({
@@ -978,7 +1038,7 @@ async function atualizarListaDias(
     servicoId: string,
 ): Promise<void> {
     try {
-        const disponibilidade = await buscarPaginaDias(servicoId);
+        const disponibilidade = await buscarPaginaDias(phone, servicoId);
         if (!disponibilidade.servico) {
             await enviarListaServicos(phone, SERVICE_NOT_AVAILABLE_TEXT);
             return;
@@ -1049,6 +1109,22 @@ async function enviarListaHorarios(
     });
 }
 
+/** Falha ao oferecer a fila não impede a resposta normal de dia sem vaga. */
+async function tentarOferecerFila(
+    phone: string,
+    servicoId: string,
+    data: string,
+): Promise<boolean> {
+    try {
+        return await oferecerFila(phone, servicoId, data);
+    } catch (error) {
+        console.warn('[WEBHOOK] Falha ao oferecer fila de espera.', {
+            erro: describeSafeError(error),
+        });
+        return false;
+    }
+}
+
 async function mostrarHorariosDia(
     phone: string,
     disponibilidade: HorariosDiaInterativo,
@@ -1065,6 +1141,15 @@ async function mostrarHorariosDia(
         return;
     }
     if (disponibilidade.horarios.length === 0) {
+        if (
+            await tentarOferecerFila(
+                phone,
+                disponibilidade.servico.id,
+                disponibilidade.data,
+            )
+        ) {
+            return;
+        }
         if (avisarDiaEsgotado) {
             await sendWhatsAppText(phone, INTERACTIVE_STALE_DAY_TEXT);
         }
@@ -1666,6 +1751,29 @@ async function processarTextoDeCliente(
             resultado.menuServicos.dataIndefinida,
         );
     }
+    if (resultado?.filaEspera) {
+        await seguirPedidoDeFila(phone, resultado.filaEspera);
+    }
+}
+
+/** Pedido de fila feito em texto livre e interpretado pelo Gemini. */
+async function seguirPedidoDeFila(
+    phone: string,
+    { servicoId, data }: { servicoId: string; data: string },
+): Promise<void> {
+    try {
+        if ((await entrarNaFila(phone, servicoId, data)) === 'nao_lotado') {
+            await mostrarHorariosDia(
+                phone,
+                await calcularHorariosDiaInterativo(servicoId, data),
+            );
+        }
+    } catch (error) {
+        console.error('[WEBHOOK] Falha ao seguir pedido de fila de espera.', {
+            erro: describeSafeError(error),
+        });
+        await sendWhatsAppText(phone, WAITLIST_FAILED_TEXT);
+    }
 }
 
 function normalizarTextoAtalho(text: string): string {
@@ -1729,6 +1837,10 @@ async function processarDataDigitada(
             return true;
         }
 
+        if (await tentarOferecerFila(phone, serviceId, data)) {
+            return true;
+        }
+
         const proximos = await calcularDiasDisponiveisInterativos(
             serviceId,
             undefined,
@@ -1776,6 +1888,12 @@ async function tentarAtalhoTextoFluxoInterativo(
     usageContext: GeminiUsageContext,
 ): Promise<boolean> {
     const estado = getInteractiveFlowStateStore().get(phone);
+    if (
+        estado?.etapa !== 'confirmacao_troca' &&
+        (await tentarAceitePorTexto(phone, text))
+    ) {
+        return true;
+    }
     if (!estado || !interactiveAtivoPara(phone).ativo) {
         return false;
     }
@@ -1793,6 +1911,10 @@ async function tentarAtalhoTextoFluxoInterativo(
             usageContext,
         );
         return true;
+    }
+
+    if (estado.etapa === 'nome_fila') {
+        return processarNomeDaFila(phone, text);
     }
 
     if (estado.etapa === 'data_digitada') {

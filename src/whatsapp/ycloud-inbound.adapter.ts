@@ -3,6 +3,7 @@ import {
     normalizarTelefone,
 } from '../utils/telefone';
 import { IncomingWhatsAppMessage, IncomingWhatsAppMessageMedia } from './types';
+import { resolverAcaoBotaoFilaEspera } from './ycloud-fila-espera';
 import { resolverAcaoBotaoLembrete } from './ycloud-lembrete';
 import { resolverAcaoBotaoReativacao } from './ycloud-reativacao';
 
@@ -243,6 +244,7 @@ export function parseYCloudWebhookEvent(body: unknown): YCloudWebhookEvent {
     const buttonText = stringField(buttonRecord, 'text');
     const buttonAction =
         resolverAcaoBotaoLembrete(buttonPayload) ??
+        resolverAcaoBotaoFilaEspera(buttonPayload) ??
         resolverAcaoBotaoReativacao(buttonPayload, buttonText);
     const textBody =
         messageType === 'text' ? stringField(textRecord, 'body') : null;

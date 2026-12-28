@@ -63,3 +63,30 @@ export const RESCHEDULE_FAILED_TEXT =
     'Não consegui trocar o horário agora. Tente de novo em instantes ou escreva o que você precisa.';
 export const RESCHEDULE_REFUSED_TEXT =
     'Esse novo horário não está mais disponível. Seu horário atual continua valendo.';
+/** Título no limite de 24 caracteres do WhatsApp. */
+export const WAITLIST_ROW_TITLE = 'Entrar na fila de espera';
+export const WAITLIST_ROW_DESCRIPTION =
+    'Avisamos se abrir vaga em um dia lotado';
+export const WAITLIST_DAYS_PROMPT =
+    'Qual dia você queria? Se abrir vaga, avisamos por aqui.';
+export const WAITLIST_DAYS_BUTTON = 'Ver dias lotados';
+export const WAITLIST_DAYS_SECTION = 'Dias lotados';
+export const WAITLIST_PERIOD_BUTTON = 'Escolher período';
+export const WAITLIST_PERIOD_SECTION = 'Período';
+export const WAITLIST_ANY_PERIOD_TITLE = 'Qualquer horário';
+export const WAITLIST_JOIN_TITLE = 'Entrar na fila';
+export const WAITLIST_OTHER_DAYS_TITLE = 'Ver outros dias';
+export const WAITLIST_LEAVE_TITLE = 'Sair da fila';
+export const WAITLIST_ASK_NAME_TEXT =
+    'Para entrar na fila, me diga seu nome completo.';
+export const WAITLIST_LIMIT_TEXT =
+    'Você já está em 3 filas de espera, o máximo por cliente. Saia de uma delas para entrar em outra.';
+export const WAITLIST_LEFT_TEXT = 'Pronto, você saiu da fila de espera.';
+export const WAITLIST_NOT_IN_QUEUE_TEXT =
+    'Você não está mais nessa fila de espera.';
+export const WAITLIST_UNAVAILABLE_TEXT =
+    "Essa opção da fila de espera não está mais disponível. Escreva o que você precisa ou mande 'oi' para ver o menu.";
+export const WAITLIST_SLOT_TAKEN_TEXT =
+    'Essa vaga acabou de ser preenchida. Você continua na fila de espera desse dia, e avisamos se abrir outra.';
+export const WAITLIST_FAILED_TEXT =
+    'Não consegui concluir agora. Tente de novo em instantes ou escreva o que você precisa.';
