@@ -34,6 +34,7 @@ import {
     startConfirmationTiming,
 } from '../utils/confirmation-timing';
 import { AppError } from '../lib/app-error';
+import { notificarFilaEspera } from '../lib/fila-espera-events';
 import * as agendamentoRepository from '../repositories/agendamento.repository';
 import { isViolacaoDeSobreposicao } from '../repositories/agendamento.repository';
 import * as bloqueioRepository from '../repositories/bloqueio.repository';
@@ -76,6 +77,7 @@ import {
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import {
     interactiveAtivoPara,
+    isFilaEsperaAtivaPara,
     isInteractiveServiceMenuOnMissingAtivoPara,
 } from '../whatsapp/config';
 import {
@@ -331,6 +333,11 @@ function limparHistoricosInativos(now = Date.now()): void {
     }
 }
 
+/** Instante (ms) do último turno registrado na conversa, se houver. */
+export function ultimaAtividadeDaConversa(phone: string): number | undefined {
+    return conversationHistoryActivity.get(normalizeConversationKey(phone));
+}
+
 function obterHistoricoConversa(phone: string): ConversaItem[] {
     const history = conversationHistory.get(phone);
     const lastActivity = conversationHistoryActivity.get(phone);
@@ -369,6 +376,7 @@ type ResultadoTurnoGemini = {
     confirmacaoBemSucedida?: boolean;
     resumoEnviado?: { mensagemCriacaoId: string };
     menuServicos?: MenuServicosSolicitado;
+    filaEspera?: FilaEsperaSolicitada;
     toolsChamadas?: readonly string[];
 };
 
@@ -381,8 +389,11 @@ export type MenuServicosSolicitado = {
     /** O cliente citou uma data que não foi resolvida: não herdar a anterior. */
     dataIndefinida?: boolean;
 };
+/** Sinal para o serviço de entrada seguir com a fila de espera do dia. */
+export type FilaEsperaSolicitada = { servicoId: string; data: string };
 export type ResultadoProcessamentoMensagem = {
     menuServicos?: MenuServicosSolicitado;
+    filaEspera?: FilaEsperaSolicitada;
 };
 
 let resumoEnviadoStore: ResumoEnviadoStorePort = {
@@ -653,6 +664,29 @@ function construirBlocoPeriodosBloqueados(
 
     return `\nPeríodos totalmente bloqueados no calendário:\n${linhas.join('\n')}\n${regras}`;
 }
+
+/** Só é oferecida ao Gemini com a fila de espera ativa para o telefone. */
+const filaEsperaDeclaration: FunctionDeclaration = {
+    name: 'entrarNaFilaEspera',
+    description:
+        'Inicia a entrada do cliente na fila de espera de um dia lotado. Use somente quando buscarHorariosDisponiveis retornou diaLotado=true para a data e o cliente aceitou entrar na fila. O backend pergunta o período e confirma ao cliente; não escreva essa resposta.',
+    parametersJsonSchema: {
+        type: 'object',
+        properties: {
+            servicoId: {
+                type: 'string',
+                description: 'ID interno do serviço desejado.',
+            },
+            data: {
+                type: 'string',
+                description: 'Data lotada, no formato YYYY-MM-DD.',
+            },
+        },
+        required: ['servicoId', 'data'],
+    },
+};
+const REGRA_FILA_ESPERA =
+    'Fila de espera: quando buscarHorariosDisponiveis retornar diaLotado=true, informe que o dia está lotado, ofereça as próximas datas e pergunte se o cliente quer entrar na fila de espera desse dia. Se ele aceitar, chame entrarNaFilaEspera. Nunca ofereça a fila sem diaLotado=true e nunca prometa que uma vaga vai abrir.';
 
 const functionDeclarations: FunctionDeclaration[] = [
     {
@@ -2996,6 +3030,7 @@ async function buscarAlternativasDeConflito(
 async function buscarHorariosDisponiveisTool(
     args: BuscarHorariosDisponiveisArgs,
     contextoTurno?: ContextoGuardaBloqueio,
+    filaEsperaAtiva = false,
 ): Promise<
     | {
           sucesso: false;
@@ -3028,6 +3063,8 @@ async function buscarHorariosDisponiveisTool(
           instrucao?: string;
           opcoes?: [OpcaoDataDia, OpcaoDataDia];
           proximasDatas?: ProximaDataDisponivel[];
+          /** Dia sem vaga por causa dos agendamentos: aceita fila de espera. */
+          diaLotado?: true;
           semDisponibilidadeAteHorizonte?: true;
           horizonteAte?: string;
       }
@@ -3243,9 +3280,21 @@ async function buscarHorariosDisponiveisTool(
         { dados: dadosCalculo, bloqueiosSnapshot },
     );
 
+    const diaLotado =
+        filaEsperaAtiva &&
+        dadosCalculo !== undefined &&
+        calcularDiasLotadosPuro(
+            args.data,
+            args.data,
+            configuracao,
+            servico,
+            dadosCalculo,
+        ).length > 0;
+
     return {
         ...resposta,
         proximasDatas,
+        ...(diaLotado ? { diaLotado: true as const } : {}),
         ...(proximasDatas.length === 0
             ? { semDisponibilidadeAteHorizonte: true as const, horizonteAte }
             : {}),
@@ -3333,7 +3382,7 @@ function logFalhaConfirmacao(
     console.warn('[GEMINI TOOL] confirmarAgendamento recusado', fields);
 }
 
-async function criarAgendamentoInterno(
+export async function criarAgendamentoInterno(
     args: CriarAgendamentoArgs,
     options?: { minAntecedenciaMinutos?: number },
 ): Promise<ResultadoCriacaoAgendamento> {
@@ -3527,6 +3576,8 @@ const DESCRICAO_ETAPA_FLUXO_INTERATIVO: Record<
         'lista de horários enviada para a data, aguardando o cliente escolher o horário',
     confirmacao_troca:
         'o cliente escolheu o novo horário e foi perguntado se confirma a troca, aguardando a confirmação',
+    nome_fila:
+        'o cliente pediu para entrar na fila de espera dessa data e foi perguntado o nome completo, aguardando o nome',
 };
 const DESCRICAO_PERIODO_FLUXO_INTERATIVO = {
     m: 'manhã',
@@ -3884,7 +3935,7 @@ function mascararTelefoneAviso(phone: string): string {
     return `${'*'.repeat(Math.max(0, phone.length - 4))}${phone.slice(-4)}`;
 }
 
-function notificarBarbeiroAgendamentoUltimaHora(
+export function notificarBarbeiroAgendamentoUltimaHora(
     agendamento: { cliente: string; servico: string },
     dataHoraInicio: Date,
 ): void {
@@ -4686,6 +4737,16 @@ async function atualizarAgendamentoTool(
         if (emTrocaId) {
             getInteractiveFlowStateStore().clear(telefoneContexto);
         }
+        if (
+            new Date(agendamento.dataHoraInicio).getTime() !==
+            new Date(agendamentoAtivo.dataHoraInicio).getTime()
+        ) {
+            notificarFilaEspera({
+                tipo: 'vaga-aberta',
+                inicio: new Date(agendamentoAtivo.dataHoraInicio),
+                fim: new Date(agendamentoAtivo.dataHoraFim),
+            });
+        }
 
         return {
             sucesso: true,
@@ -4807,6 +4868,11 @@ async function cancelarAgendamentoTool(
             agendamentoAtivo.id,
         );
         avisarBarbeiroCancelamento(agendamento);
+        notificarFilaEspera({
+            tipo: 'vaga-aberta',
+            inicio: new Date(agendamento.dataHoraInicio),
+            fim: new Date(agendamento.dataHoraFim),
+        });
 
         console.info('[GEMINI TOOL] cancelarAgendamento', {
             correlationId,
@@ -4966,6 +5032,27 @@ function menuNoLugarDaResposta(
     };
 }
 
+function lerPedidoFilaEspera(
+    call: FunctionCall,
+    hojeIso: string,
+): FilaEsperaSolicitada | null {
+    const { servicoId, data } = (call.args ?? {}) as {
+        servicoId?: unknown;
+        data?: unknown;
+    };
+    if (
+        typeof servicoId !== 'string' ||
+        !/^[A-Za-z0-9_-]+$/u.test(servicoId.trim()) ||
+        typeof data !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/u.test(data) ||
+        !parseDateOnly(data) ||
+        data < hojeIso
+    ) {
+        return null;
+    }
+    return { servicoId: servicoId.trim(), data };
+}
+
 async function executeToolCall(
     call: FunctionCall,
     phone: string,
@@ -4982,6 +5069,7 @@ async function executeToolCall(
             return buscarHorariosDisponiveisTool(
                 (call.args ?? {}) as unknown as BuscarHorariosDisponiveisArgs,
                 contextoGuardaBloqueio,
+                isFilaEsperaAtivaPara(phone),
             );
         case 'prepararAgendamento':
             return prepararAgendamentoTool(
@@ -5019,6 +5107,12 @@ async function executeToolCall(
             return { sucesso: true };
         case 'consultarPacotesDisponiveis':
             return consultarPacotesDisponiveisTool();
+        case 'entrarNaFilaEspera':
+            return {
+                sucesso: false,
+                mensagem:
+                    'Informe servicoId e uma data de hoje em diante no formato YYYY-MM-DD.',
+            };
         case 'manifestarInteresseEmPacote':
             try {
                 return await manifestarInteresseEmPacoteTool(
@@ -5123,11 +5217,19 @@ async function runGeminiFunctionCalling(
     let datasCitadasResolvidas: DataCitadaResolvida[] = [];
     const toolsChamadas: string[] = [];
     const toolsDadosSanitizados: Array<Record<string, unknown>> = [];
-    const declarationsDisponiveis = confirmarDisponivel
-        ? functionDeclarations
-        : functionDeclarations.filter(
-              (declaration) => declaration.name !== 'confirmarAgendamento',
-          );
+    const filaEsperaAtiva = isFilaEsperaAtivaPara(phone);
+    const contextoPrompt = filaEsperaAtiva
+        ? [contextoRascunho, REGRA_FILA_ESPERA].filter(Boolean).join('\n')
+        : contextoRascunho;
+    const declarationsDisponiveis = [
+        ...(confirmarDisponivel
+            ? functionDeclarations
+            : functionDeclarations.filter(
+                  (declaration) => declaration.name !== 'confirmarAgendamento',
+              )),
+        ...(filaEsperaAtiva ? [filaEsperaDeclaration] : []),
+    ];
+    let filaEspera: FilaEsperaSolicitada | undefined;
     const preparacoesBemSucedidas: PreparacaoAgendamentoBemSucedida[] = [];
     const hojeIsoTurno = horizonteTurno.hojeIsoTurno;
 
@@ -5209,7 +5311,7 @@ async function runGeminiFunctionCalling(
                         contents,
                         config: {
                             systemInstruction: buildSystemPrompt(
-                                contextoRascunho,
+                                contextoPrompt,
                                 undefined,
                                 configuracaoFuncionamento,
                                 periodosBloqueados,
@@ -5274,6 +5376,13 @@ async function runGeminiFunctionCalling(
                         data: typeof data === 'string' ? data : null,
                     };
                     break;
+                }
+                if (filaEsperaAtiva && call.name === 'entrarNaFilaEspera') {
+                    const pedido = lerPedidoFilaEspera(call, hojeIsoTurno);
+                    if (pedido) {
+                        filaEspera = pedido;
+                        break;
+                    }
                 }
                 const toolResponse = await executeToolCall(
                     call,
@@ -5343,9 +5452,19 @@ async function runGeminiFunctionCalling(
                 }
             }
 
-            if (escalonado || menuServicos) {
+            if (escalonado || menuServicos || filaEspera) {
                 break;
             }
+        }
+
+        if (filaEspera) {
+            return {
+                text: '',
+                usouTool,
+                escalonado: false,
+                confirmacaoBemSucedida,
+                filaEspera,
+            };
         }
 
         if (menuServicos) {
@@ -5440,6 +5559,19 @@ function registrarMenuServicosEnviado(
         'Enviei a lista de serviços para o cliente escolher.',
     );
     return { menuServicos };
+}
+
+/** A resposta (período, nome ou confirmação) é do serviço da fila de espera. */
+function registrarPedidoFilaEspera(
+    remoteJid: string,
+    phone: string,
+    texto: string,
+    filaEspera: FilaEsperaSolicitada,
+): ResultadoProcessamentoMensagem {
+    confusionStreak.delete(phone);
+    noProgressStreak.delete(phone);
+    addToHistory(remoteJid, 'user', texto);
+    return { filaEspera };
 }
 
 export async function processarMensagemWhatsapp(
@@ -5655,6 +5787,14 @@ export async function processarMensagemWhatsapp(
                 horizonteTurno,
                 contextoUso,
             );
+            if (resultado.filaEspera) {
+                return registrarPedidoFilaEspera(
+                    remoteJid,
+                    phone,
+                    texto,
+                    resultado.filaEspera,
+                );
+            }
             const menuServicos =
                 resultado.menuServicos ??
                 (rascunhoNoInicio === null
@@ -5690,6 +5830,14 @@ export async function processarMensagemWhatsapp(
             horizonteTurno,
             contextoUso,
         );
+        if (resultado.filaEspera) {
+            return registrarPedidoFilaEspera(
+                remoteJid,
+                phone,
+                texto,
+                resultado.filaEspera,
+            );
+        }
         if (resultado.menuServicos) {
             return registrarMenuServicosEnviado(
                 remoteJid,

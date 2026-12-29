@@ -2189,6 +2189,59 @@ describe('gemini.service tools de pacotes', () => {
         ).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        ['ligada', 'true', true],
+        ['desligada', '', false],
+    ])(
+        'tool da fila de espera com a flag %s',
+        async (_nome, flag, disponivel) => {
+            prepararGemini();
+            vi.stubEnv(
+                'WHATSAPP_PROVIDER',
+                disponivel ? 'ycloud' : 'evolution',
+            );
+            vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+            vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
+            vi.stubEnv('FILA_ESPERA_ENABLED', flag);
+            vi.stubEnv('FILA_ESPERA_ALLOWLIST', '');
+            geminiMocks.generateContent
+                .mockResolvedValueOnce({
+                    functionCalls: [
+                        {
+                            name: 'entrarNaFilaEspera',
+                            args: { servicoId: 'servico-1', data: '2099-01-05' },
+                            id: 'call-fila',
+                        },
+                    ],
+                })
+                .mockResolvedValue({ text: 'Certo.' });
+
+            const resultado = await processarMensagemWhatsapp(
+                remoteJid,
+                'Pode me colocar na fila?',
+            );
+
+            const { config } = geminiMocks.generateContent.mock.calls[0]![0];
+            const nomes = config.tools[0].functionDeclarations.map(
+                (item: { name: string }) => item.name,
+            );
+            expect(nomes.includes('entrarNaFilaEspera')).toBe(disponivel);
+            expect(config.systemInstruction.includes('diaLotado')).toBe(
+                disponivel,
+            );
+            expect(resultado).toEqual(
+                disponivel
+                    ? {
+                          filaEspera: {
+                              servicoId: 'servico-1',
+                              data: '2099-01-05',
+                          },
+                      }
+                    : undefined,
+            );
+        },
+    );
+
     it('registra uma linha de uso por iteração do loop de tools', async () => {
         prepararGemini();
         geminiMocks.generateContent

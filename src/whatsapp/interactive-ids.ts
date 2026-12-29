@@ -21,8 +21,24 @@ export type AppointmentInteractiveAction =
           to: string;
       };
 
+/** Ações da fila de espera. */
+export type WaitlistInteractiveAction =
+    | { type: 'waitlist-days'; serviceId: string }
+    | { type: 'waitlist-day'; serviceId: string; date: string }
+    | {
+          type: 'waitlist-period';
+          serviceId: string;
+          date: string;
+          period: 'm' | 't' | 'n' | 'a';
+      }
+    /** Troca o agendamento pela vaga ofertada. */
+    | { type: 'waitlist-swap'; offerId: string; appointmentId: string }
+    | { type: 'waitlist-keep'; offerId: string }
+    | { type: 'waitlist-leave'; entryId: string };
+
 export type DecodedInteractiveAction =
     | AppointmentInteractiveAction
+    | WaitlistInteractiveAction
     | { type: 'menu'; action: InteractiveMenuAction }
     | { type: 'service'; serviceId: string }
     | { type: 'day'; serviceId: string; date: string }
@@ -120,6 +136,97 @@ function decodeAppointmentAction(
     return parts.length === 1 ? { type, appointmentId } : null;
 }
 
+const WAITLIST_PREFIXES = {
+    'waitlist-days': 'fila:dias:',
+    'waitlist-day': 'fila:dia:',
+    'waitlist-period': 'fila:per:',
+    'waitlist-swap': 'fila:troca:',
+    'waitlist-keep': 'fila:manter:',
+    'waitlist-leave': 'fila:sair:',
+} as const;
+
+export function isWaitlistAction(
+    action: DecodedInteractiveAction,
+): action is WaitlistInteractiveAction {
+    return action.type in WAITLIST_PREFIXES;
+}
+
+function waitlistActionParts(action: WaitlistInteractiveAction): string[] {
+    switch (action.type) {
+        case 'waitlist-days':
+            return [action.serviceId];
+        case 'waitlist-day':
+            return [action.serviceId, action.date];
+        case 'waitlist-period':
+            return [action.serviceId, action.date, action.period];
+        case 'waitlist-swap':
+            return [action.offerId, action.appointmentId];
+        case 'waitlist-keep':
+            return [action.offerId];
+        case 'waitlist-leave':
+            return [action.entryId];
+    }
+}
+
+function encodeWaitlistAction(action: WaitlistInteractiveAction): string {
+    const encoded = `${WAITLIST_PREFIXES[action.type]}${waitlistActionParts(action).join(':')}`;
+    if (decodeWaitlistAction(encoded) === null) {
+        throw new Error('ID da fila de espera inválido.');
+    }
+    return encoded;
+}
+
+function decodeWaitlistAction(value: string): WaitlistInteractiveAction | null {
+    const type = (
+        Object.keys(WAITLIST_PREFIXES) as Array<
+            WaitlistInteractiveAction['type']
+        >
+    ).find((key) => value.startsWith(WAITLIST_PREFIXES[key]));
+    if (!type || value.length > MAX_INTERACTIVE_ID_LENGTH) {
+        return null;
+    }
+    const parts = value.slice(WAITLIST_PREFIXES[type].length).split(':');
+    const [id = '', second = '', third = ''] = parts;
+    switch (type) {
+        case 'waitlist-days':
+            return parts.length === 1 && SERVICE_ID_PATTERN.test(id)
+                ? { type, serviceId: id }
+                : null;
+        case 'waitlist-day':
+            return parts.length === 2 &&
+                SERVICE_ID_PATTERN.test(id) &&
+                validDate(second)
+                ? { type, serviceId: id, date: second }
+                : null;
+        case 'waitlist-period':
+            return parts.length === 3 &&
+                SERVICE_ID_PATTERN.test(id) &&
+                validDate(second) &&
+                MORE_PERIOD_CODES.has(third)
+                ? {
+                      type,
+                      serviceId: id,
+                      date: second,
+                      period: third as 'm' | 't' | 'n' | 'a',
+                  }
+                : null;
+        case 'waitlist-swap':
+            return parts.length === 2 &&
+                APPOINTMENT_ID_PATTERN.test(id) &&
+                APPOINTMENT_ID_PATTERN.test(second)
+                ? { type, offerId: id, appointmentId: second }
+                : null;
+        case 'waitlist-keep':
+            return parts.length === 1 && APPOINTMENT_ID_PATTERN.test(id)
+                ? { type, offerId: id }
+                : null;
+        case 'waitlist-leave':
+            return parts.length === 1 && APPOINTMENT_ID_PATTERN.test(id)
+                ? { type, entryId: id }
+                : null;
+    }
+}
+
 /**
  * Na troca de horário, as listas de dia e horário levam esta seleção no lugar do
  * serviço: o serviço vem do agendamento, que não conta como ocupado.
@@ -206,6 +313,10 @@ export function encodeInteractiveAction(
 ): string {
     if (isAppointmentAction(action)) {
         return encodeAppointmentAction(action);
+    }
+
+    if (isWaitlistAction(action)) {
+        return encodeWaitlistAction(action);
     }
 
     if (action.type === 'menu') {
@@ -404,6 +515,10 @@ export function decodeInteractiveAction(
             period: period as 'm' | 't' | 'n' | 'a',
             offset,
         };
+    }
+
+    if (value.startsWith('fila:')) {
+        return decodeWaitlistAction(value);
     }
 
     return decodeAppointmentAction(value);

@@ -258,6 +258,43 @@ describe('days-more action IDs', () => {
         ).toThrow('ID de serviço interativo inválido.');
     });
 
+    it.each([
+        [{ type: 'waitlist-days', serviceId: 'c1.c2' }, 'fila:dias:c1.c2'],
+        [
+            { type: 'waitlist-day', serviceId: 'r~ag1', date: '20270105' },
+            'fila:dia:r~ag1:20270105',
+        ],
+        [
+            {
+                type: 'waitlist-period',
+                serviceId: 'c1',
+                date: '20270105',
+                period: 'a',
+            },
+            'fila:per:c1:20270105:a',
+        ],
+        [
+            { type: 'waitlist-swap', offerId: 'of1', appointmentId: 'ag1' },
+            'fila:troca:of1:ag1',
+        ],
+        [{ type: 'waitlist-keep', offerId: 'of1' }, 'fila:manter:of1'],
+        [{ type: 'waitlist-leave', entryId: 'en1' }, 'fila:sair:en1'],
+    ] as const)('round-trips waitlist action %o', (action, id) => {
+        expect(encodeInteractiveAction(action)).toBe(id);
+        expect(decodeInteractiveAction(id)).toEqual(action);
+    });
+
+    it.each([
+        'fila:dias:',
+        'fila:dia:c1:20270231',
+        'fila:per:c1:20270105:x',
+        'fila:troca:of1',
+        'fila:manter:of1:extra',
+        'fila:outra:of1',
+    ])('rejects malformed waitlist ID %s', (id) => {
+        expect(decodeInteractiveAction(id)).toBeNull();
+    });
+
     it('keeps the existing formats unchanged', () => {
         expect(decodeInteractiveAction('dia:outra:c123abc')).toEqual({
             type: 'other-date',

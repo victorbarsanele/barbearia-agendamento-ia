@@ -1,6 +1,7 @@
 import { StatusAgendamento } from '@prisma/client';
 import { formatInTimeZone } from 'date-fns-tz';
 import { AppError } from '../lib/app-error';
+import { notificarFilaEspera } from '../lib/fila-espera-events';
 import { nomeDoAtendimento } from '../utils/servico-adicional';
 import { describeSafeError } from '../whatsapp/audio-error';
 import {
@@ -89,6 +90,14 @@ function descricaoDaLinha(agendamento: AgendamentoDoCliente): string {
     return servico.length <= MAX_DESCRICAO
         ? servico.join('')
         : `${servico.slice(0, MAX_DESCRICAO - 1).join('')}…`;
+}
+
+function liberarParaFila(agendamento: AgendamentoDoCliente): void {
+    notificarFilaEspera({
+        tipo: 'vaga-aberta',
+        inicio: new Date(agendamento.dataHoraInicio),
+        fim: new Date(agendamento.dataHoraFim),
+    });
 }
 
 function log(
@@ -263,6 +272,7 @@ async function desmarcar(
     }
     log(phone, 'cancelado', agendamento.id);
     avisarBarbeiroCancelamento(cancelado);
+    liberarParaFila(agendamento);
 
     // Já cancelado: falha de envio daqui em diante não pode virar "não consegui desmarcar".
     const texto = `Horário desmarcado: ${descrever(agendamento)}.`;
@@ -411,6 +421,7 @@ export async function confirmarTroca(
         return 'respondido';
     }
     log(phone, 'trocado', agendamento.id);
+    liberarParaFila(agendamento);
 
     // Já gravado: falha de envio daqui em diante não pode virar "não consegui trocar".
     const texto = `Horário alterado: ${nomeDoServico(agendamento)}, ${formatarDataComDiaDaSemana(new Date(novoInicio))}.`;

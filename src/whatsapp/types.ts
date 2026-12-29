@@ -47,7 +47,11 @@ export interface IncomingWhatsAppButtonReply {
     payload: string | null;
     text: string | null;
     contextId: string | null;
-    action: ReativacaoButtonAction | LembreteButtonAction | null;
+    action:
+        | ReativacaoButtonAction
+        | LembreteButtonAction
+        | FilaEsperaButtonAction
+        | null;
 }
 
 export interface IncomingWhatsAppMessageMedia {

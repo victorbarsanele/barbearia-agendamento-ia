@@ -8,7 +8,9 @@ export type EtapaFluxoInterativo =
     | 'data_digitada'
     | 'periodo'
     | 'horario'
-    | 'confirmacao_troca';
+    | 'confirmacao_troca'
+    /** Entrada na fila de espera: aguarda o nome de quem não tem cadastro. */
+    | 'nome_fila';
 export type PeriodoFluxoInterativo = 'm' | 't' | 'n' | 'a';
 
 export interface EstadoFluxoInterativo {

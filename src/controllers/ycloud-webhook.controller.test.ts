@@ -41,6 +41,8 @@ vi.mock('../services/processed-whatsapp-message.service', () => ({
 }));
 vi.mock('../services/reativacao-status.service', () => statusReativacaoMock);
 vi.mock('../services/lembrete-agendamento.service', () => lembreteMock);
+const filaMock = vi.hoisted(() => ({ processarCliqueOferta: vi.fn() }));
+vi.mock('../services/fila-espera-atendimento.service', () => filaMock);
 vi.mock('../services/whatsapp-incoming-message.service', () => ({
     processarMensagemRecebida: vi.fn(),
 }));
@@ -196,6 +198,27 @@ describe('YCloud webhook controller', () => {
         expect(order).toEqual(['reply', 'processed']);
         expect(processMock).not.toHaveBeenCalled();
         expect(reply.status).toHaveBeenCalledWith(200);
+    });
+
+    it('routes waitlist template clicks once, without the message service', async () => {
+        const clicar = () =>
+            receberYCloudWebhook(
+                makeRequest(buttonBody('fila:quero:oferta-1', 'Quero a vaga')),
+                makeReply(),
+            );
+        await clicar();
+
+        expect(filaMock.processarCliqueOferta).toHaveBeenCalledWith(
+            '5511999999999',
+            { type: 'fila-espera', action: 'quero', ofertaId: 'oferta-1' },
+        );
+        expect(reminderMock).not.toHaveBeenCalled();
+        expect(processMock).not.toHaveBeenCalled();
+        expect(registerMock).toHaveBeenCalledOnce();
+
+        processedMock.mockResolvedValueOnce(true);
+        await clicar();
+        expect(filaMock.processarCliqueOferta).toHaveBeenCalledOnce();
     });
 
     it('leaves reminder click reprocessable when fixed response fails', async () => {

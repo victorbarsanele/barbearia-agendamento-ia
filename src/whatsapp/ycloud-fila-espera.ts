@@ -34,3 +34,16 @@ export function montarBotoesTemplateFilaEspera(
         ],
     }));
 }
+
+export function resolverAcaoBotaoFilaEspera(
+    payload: string | null,
+): FilaEsperaButtonAction | null {
+    const match = payload?.trim().match(/^fila:(quero|nao|sair):([\w-]+)$/);
+    return match
+        ? {
+              type: 'fila-espera',
+              action: match[1] as FilaEsperaButtonAction['action'],
+              ofertaId: match[2]!,
+          }
+        : null;
+}
