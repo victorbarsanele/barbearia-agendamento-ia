@@ -64,6 +64,36 @@ enum StatusLembreteAgendamentoEnvio {
   FALHOU
 }
 
+enum PeriodoFilaEspera {
+  MANHA
+  TARDE
+  NOITE
+  QUALQUER
+}
+
+enum StatusEntradaFilaEspera {
+  ATIVA
+  ATENDIDA
+  SAIU
+  REMOVIDA
+  EXPIRADA
+}
+
+enum StatusVagaFilaEspera {
+  ABERTA
+  ENCERRADA
+}
+
+enum StatusOfertaFilaEspera {
+  ABERTA
+  ESCOLHENDO_TROCA
+  CONFIRMANDO
+  ACEITA
+  RECUSADA
+  EXPIRADA
+  FALHOU
+}
+
 model Cliente {
   id                String             @id @default(cuid())
   nome              String
@@ -109,6 +139,8 @@ model Servico {
   lotes                     LoteAgendamento[]
   rascunhosAgendamento      RascunhoAgendamento[]   @relation("RascunhoServico")
   rascunhosComoAdicional    RascunhoAgendamento[]   @relation("RascunhoServicoAdicional")
+  filaEspera                EntradaFilaEspera[]     @relation("FilaEsperaServico")
+  filaEsperaComoAdicional   EntradaFilaEspera[]     @relation("FilaEsperaServicoAdicional")
 
   @@map("servicos")
 }
@@ -380,4 +412,65 @@ model SincronizacaoGoogleAgenda {
 
   @@index([status, proximaTentativaEm])
   @@map("sincronizacoes_google_agenda")
+}
+
+// Sem FK para Cliente: quem ainda nao tem cadastro tambem entra na fila, e o
+// cliente so e criado se aceitar uma vaga (mesma regra do RascunhoAgendamento).
+// Indices unicos parciais (entrada ativa e oferta em aberto) ficam so na migration.
+model EntradaFilaEspera {
+  id                 String                  @id @default(cuid())
+  telefone           String
+  nomeCliente        String
+  servicoId          String
+  servicoAdicionalId String?
+  data               DateTime                @db.Date
+  periodo            PeriodoFilaEspera
+  status             StatusEntradaFilaEspera @default(ATIVA)
+  ofertasIgnoradas   Int                     @default(0)
+  criadoEm           DateTime                @default(now()) @db.Timestamptz(3)
+  atualizadoEm       DateTime                @updatedAt @db.Timestamptz(3)
+
+  servico            Servico                 @relation("FilaEsperaServico", fields: [servicoId], references: [id], onDelete: Cascade)
+  servicoAdicional   Servico?                @relation("FilaEsperaServicoAdicional", fields: [servicoAdicionalId], references: [id], onDelete: Cascade)
+  ofertas            OfertaFilaEspera[]
+
+  @@index([status, data, criadoEm])
+  @@index([telefone, status])
+  @@index([servicoId])
+  @@index([servicoAdicionalId])
+  @@map("fila_espera_entradas")
+}
+
+// Intervalo liberado na agenda que deve ser oferecido a fila.
+model VagaFilaEspera {
+  id       String               @id @default(cuid())
+  inicio   DateTime             @db.Timestamptz(3)
+  fim      DateTime             @db.Timestamptz(3)
+  status   StatusVagaFilaEspera @default(ABERTA)
+  criadoEm DateTime             @default(now()) @db.Timestamptz(3)
+  ofertas  OfertaFilaEspera[]
+
+  @@index([status, inicio])
+  @@map("fila_espera_vagas")
+}
+
+model OfertaFilaEspera {
+  id                String                 @id @default(cuid())
+  vagaId            String
+  entradaId         String
+  inicio            DateTime               @db.Timestamptz(3)
+  fim               DateTime               @db.Timestamptz(3)
+  status            StatusOfertaFilaEspera @default(ABERTA)
+  expiraEm          DateTime               @db.Timestamptz(3)
+  providerMessageId String?
+  criadoEm          DateTime               @default(now()) @db.Timestamptz(3)
+  atualizadoEm      DateTime               @updatedAt @db.Timestamptz(3)
+
+  vaga              VagaFilaEspera         @relation(fields: [vagaId], references: [id], onDelete: Cascade)
+  entrada           EntradaFilaEspera      @relation(fields: [entradaId], references: [id], onDelete: Cascade)
+
+  @@unique([vagaId, entradaId])
+  @@index([entradaId])
+  @@index([status, expiraEm])
+  @@map("fila_espera_ofertas")
 }

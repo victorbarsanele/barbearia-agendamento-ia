@@ -26,6 +26,7 @@ import * as agendamentoRepository from '../repositories/agendamento.repository';
 import type { FiltrosListagemAgendamentos } from '../repositories/agendamento.repository';
 import * as bloqueioRepository from '../repositories/bloqueio.repository';
 import * as clienteRepository from '../repositories/cliente.repository';
+import { listarReservasDaFila } from '../repositories/fila-espera.repository';
 import * as loteAgendamentoRepository from '../repositories/loteAgendamento.repository';
 import * as pacoteRepository from '../repositories/pacote.repository';
 import * as pacoteClienteRepository from '../repositories/pacoteCliente.repository';
@@ -900,6 +901,18 @@ async function validarDisponibilidadeInterna(
         validarAntecedenciaMinima(dataHoraInicio, options);
     } else if (dataHoraInicio.getTime() < Date.now()) {
         validarLimiteRetroativo(dataHoraInicio);
+    }
+
+    if (origem === 'GEMINI') {
+        const reservas = await listarReservasDaFila(
+            dataHoraInicio,
+            dataHoraFim,
+        );
+        if (reservas.length > 0) {
+            throw new AppError('Já existe um agendamento nesse horário.', 409, {
+                code: 'CONFLITO_HORARIO',
+            });
+        }
     }
 
     // Capture read failures so Promise.all completes and legacy error precedence can be applied below.

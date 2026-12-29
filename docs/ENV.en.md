@@ -129,3 +129,18 @@ Numeric `AUDIO_*` values have no upper bound and are not required to be integers
 | `CI`                | No                        | Unset outside CI           | Truthy value changes Playwright workers/retries and rejects `test.only` | Playwright CI mode.                                                                                                                         |
 | `E2E_USER`          | Yes for default E2E setup | No default                 | Must be non-empty                                                       | E2E login username; may be loaded from `painel/.env.e2e`.                                                                                   |
 | `E2E_PASSWORD`      | Yes for default E2E setup | No default                 | Must be non-empty                                                       | E2E login password; may be loaded from `painel/.env.e2e`.                                                                                   |
+
+## Waitlist
+
+Requires `WHATSAPP_PROVIDER=ycloud`, the interactive flow enabled and the `oferta_fila_espera` template approved by Meta.
+
+| Variable | Required | Default | Format | Effect |
+| --- | --- | --- | --- | --- |
+| `FILA_ESPERA_ENABLED` | No | `false` | Active only when `true` | Turns the waitlist on. |
+| `FILA_ESPERA_ALLOWLIST` | No | empty | Comma-separated phones | Restricts the waitlist by phone; empty means everyone. |
+| `FILA_ESPERA_PRAZO_MINUTOS` | No | `30` | Integer from `1` to `1440` | Response deadline for a slot on another day. |
+| `FILA_ESPERA_PRAZO_MESMO_DIA_MINUTOS` | No | `10` | Integer from `1` to `1440` | Response deadline for a same-day slot. |
+| `FILA_ESPERA_HORA_INICIO` | No | `8` | Integer from `0` to `23` | First sending hour, Brasília time. |
+| `FILA_ESPERA_HORA_FIM` | No | `21` | Integer from `1` to `24`, after the start | Hour when sending stops. |
+
+An invalid value aborts startup.

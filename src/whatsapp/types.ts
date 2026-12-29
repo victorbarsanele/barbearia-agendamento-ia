@@ -37,6 +37,12 @@ export interface LembreteButtonAction {
     agendamentoId: string;
 }
 
+export interface FilaEsperaButtonAction {
+    type: 'fila-espera';
+    action: 'quero' | 'nao' | 'sair';
+    ofertaId: string;
+}
+
 export interface IncomingWhatsAppButtonReply {
     payload: string | null;
     text: string | null;
