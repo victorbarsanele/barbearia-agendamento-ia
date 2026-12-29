@@ -13,6 +13,7 @@ import {
     atualizarPacoteClienteId,
     bloquearDiasAgendaNaTransacao,
     concluirComPacote,
+    criarLoteComNumerosNoPacoteNaTransacao,
     criarNaTransacao,
     estornarConclusaoAutomatica,
     isViolacaoDeSobreposicao,
@@ -20,6 +21,7 @@ import {
     listarParaConclusaoAutomatica,
     listarAgendamentosAtivosNaJanela,
     listarComFiltros,
+    listarOcupacaoNosIntervalos,
     listarSiblingsEditaveisDoLote,
     listarTodos,
     prepararEncaixeDaAtualizacaoNaTransacao,
@@ -572,38 +574,6 @@ describe('agendamento.repository.validarSobreposicaoNaTransacao', () => {
         );
     });
 
-    it('ignora slots adicionais adjacentes e bloqueia os que realmente sobrepõem', async () => {
-        const tx = criarTx([]);
-        const adjacente = {
-            inicio: fim,
-            fim: new Date('2026-07-24T14:00:00.000Z'),
-        };
-
-        await expect(
-            validarSobreposicaoNaTransacao(tx as never, {
-                dataHoraInicio: inicio,
-                dataHoraFim: fim,
-                intervalosAdicionais: [adjacente],
-            }),
-        ).resolves.toBe(false);
-
-        await expect(
-            validarSobreposicaoNaTransacao(tx as never, {
-                dataHoraInicio: inicio,
-                dataHoraFim: fim,
-                intervalosAdicionais: [
-                    {
-                        inicio: new Date('2026-07-24T13:15:00.000Z'),
-                        fim: new Date('2026-07-24T13:45:00.000Z'),
-                    },
-                ],
-            }),
-        ).rejects.toMatchObject({
-            statusCode: 409,
-            details: { code: 'CONFLITO_HORARIO' },
-        });
-    });
-
     it('permite um intervalo sobreposto quando a permissão está ativa', async () => {
         const tx = criarTx([
             {
@@ -648,7 +618,7 @@ describe('agendamento.repository.validarSobreposicaoNaTransacao', () => {
         });
     });
 
-    it('adquire os locks dos dias locais em ordem crescente', async () => {
+    it('adquire os locks dos dias locais em ordem crescente numa única consulta', async () => {
         const tx = criarTx([]);
         await bloquearDiasAgendaNaTransacao(tx as never, [
             new Date('2026-07-25T13:00:00.000Z'),
@@ -656,11 +626,116 @@ describe('agendamento.repository.validarSobreposicaoNaTransacao', () => {
             new Date('2026-07-25T14:00:00.000Z'),
         ]);
 
-        expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
-        const chamadas = tx.$executeRaw.mock.calls.map(
-            ([query]) => (query as { values: unknown[] }).values,
+        expect(tx.$executeRaw).toHaveBeenCalledOnce();
+        const [query] = tx.$executeRaw.mock.calls[0] as unknown as [
+            { values: unknown[] },
+        ];
+        const dias = query.values[1] as number[];
+        expect(dias).toHaveLength(2);
+        expect(dias[1]).toBe(dias[0] + 1);
+    });
+});
+
+describe('agendamento.repository lote em consultas únicas', () => {
+    const horario = (dia: number) => ({
+        dataHoraInicio: new Date(Date.UTC(2027, 0, dia, 20)),
+        dataHoraFim: new Date(Date.UTC(2027, 0, dia, 20, 30)),
+    });
+    const item = (dia: number) => ({
+        clienteId: 'cliente-1',
+        servicoId: 'servico-1',
+        origem: OrigemAgendamento.PAINEL,
+        loteId: 'lote-1',
+        status: StatusAgendamento.AGENDADO,
+        ...horario(dia),
+    });
+    const criarTxLote = (quantidadeTotal: number, ocupados: number[]) => ({
+        $queryRaw: vi
+            .fn()
+            .mockResolvedValueOnce([{ quantidadeTotal, usosAnteriores: 1 }])
+            .mockResolvedValueOnce(
+                ocupados.map((numeroNoPacote) => ({ numeroNoPacote })),
+            ),
+        agendamento: {
+            findMany: vi.fn().mockResolvedValue([]),
+            createManyAndReturn: vi.fn(
+                async ({ data }: { data: ReturnType<typeof item>[] }) =>
+                    data
+                        .map((dados, indice) => ({ ...dados, id: `ag-${indice}` }))
+                        .reverse(),
+            ),
+        },
+    });
+
+    it('busca a ocupação de todos os horários em uma consulta', async () => {
+        const tx = criarTxLote(20, []);
+        const intervalos = Array.from({ length: 20 }, (_, i) => horario(i + 1));
+
+        await listarOcupacaoNosIntervalos(intervalos, tx as never);
+
+        expect(tx.agendamento.findMany).toHaveBeenCalledOnce();
+        const [args] = tx.agendamento.findMany.mock.calls[0];
+        expect(args.where.status).toEqual({ not: StatusAgendamento.CANCELADO });
+        expect(args.where.OR).toHaveLength(20);
+        expect(args.where.OR[0]).toEqual({
+            dataHoraInicio: { lt: intervalos[0].dataHoraFim },
+            dataHoraFim: { gt: intervalos[0].dataHoraInicio },
+        });
+    });
+
+    it('numera pulando os ocupados e devolve na ordem pedida', async () => {
+        const tx = criarTxLote(6, [3]);
+
+        const criados = await criarLoteComNumerosNoPacoteNaTransacao(
+            tx as never,
+            [item(5), item(12), item(19)],
+            'pacote-cliente-1',
+            'servico-1',
         );
-        expect(chamadas[0]?.[1]).toBeLessThan(chamadas[1]?.[1] as number);
+
+        expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+        expect(tx.agendamento.createManyAndReturn).toHaveBeenCalledOnce();
+        const [{ data }] = tx.agendamento.createManyAndReturn.mock.calls[0];
+        expect(
+            data.map((d) => (d as { numeroNoPacote?: number }).numeroNoPacote),
+        ).toEqual([2, 4, 5]);
+        expect(criados.map(({ id }) => id)).toEqual(['ag-0', 'ag-1', 'ag-2']);
+    });
+
+    it('não insere nada quando faltam números livres', async () => {
+        const tx = criarTxLote(3, [2]);
+
+        await expect(
+            criarLoteComNumerosNoPacoteNaTransacao(
+                tx as never,
+                [item(5), item(12)],
+                'pacote-cliente-1',
+                'servico-1',
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 400,
+            message: expect.stringContaining('Todos os 2 usos restantes'),
+        });
+        expect(tx.agendamento.createManyAndReturn).not.toHaveBeenCalled();
+    });
+
+    it('traduz violação da constraint de sobreposição em conflito', async () => {
+        const tx = criarTxLote(6, []);
+        tx.agendamento.createManyAndReturn.mockRejectedValueOnce({
+            cause: { code: '23P01' },
+        });
+
+        await expect(
+            criarLoteComNumerosNoPacoteNaTransacao(
+                tx as never,
+                [item(5)],
+                'pacote-cliente-1',
+                'servico-1',
+            ),
+        ).rejects.toMatchObject({
+            statusCode: 409,
+            details: { code: 'CONFLITO_HORARIO' },
+        });
     });
 });
 

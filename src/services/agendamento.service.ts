@@ -34,6 +34,10 @@ import * as servicoRepository from '../repositories/servico.repository';
 import { enfileirarSincronizacao } from '../google-calendar/sync.service';
 import { isAgendamentoConcluido } from '../utils/agendamento';
 import { measureConfirmationPhase } from '../utils/confirmation-timing';
+import {
+    validarSobreposicaoEmLista,
+    type OcupacaoAgenda,
+} from '../utils/sobreposicao-agenda';
 import { TIME_ZONE as HORARIO_TIME_ZONE } from './horario-funcionamento.service';
 import { estaDentroDoHorarioDeAlmoco } from './horario-funcionamento';
 import * as horarioFuncionamentoService from './horario-funcionamento.service';
@@ -373,58 +377,6 @@ function validarLimiteRetroativo(dataHoraInicio: Date): void {
                 code: 'RETROATIVO_FORA_DO_LIMITE',
                 limiteDias,
             },
-        );
-    }
-}
-
-async function validarHorarioFuncionamento(
-    dataHoraInicio: Date,
-    dataHoraFim: Date,
-    permiteExtensaoFechamento: boolean,
-    configuracaoCarregada?: horarioFuncionamentoService.HorarioFuncionamentoConfig[],
-): Promise<horarioFuncionamentoService.HorarioFuncionamentoConfig> {
-    const configuracao =
-        configuracaoCarregada ??
-        (await horarioFuncionamentoService.carregarConfiguracao());
-    const horario =
-        horarioFuncionamentoService.obterHorarioFuncionamentoComConfiguracao(
-            configuracao,
-            dataHoraInicio,
-        );
-
-    if (!horario) {
-        throw new AppError(
-            'Barbearia funciona de segunda a sexta, das 9h às 20h, e sábado, das 8h às 17h (horário de Brasília).',
-            422,
-        );
-    }
-
-    if (
-        !horarioFuncionamentoService.estaDentroDoHorarioDoAgendamentoComConfiguracao(
-            [horario],
-            dataHoraInicio,
-            dataHoraFim,
-            permiteExtensaoFechamento,
-        )
-    ) {
-        throw new AppError(
-            'Agendamento deve estar dentro do horário de funcionamento: segunda a sexta, das 9h às 20h, e sábado, das 8h às 17h (horário de Brasília).',
-            422,
-        );
-    }
-
-    return horario;
-}
-
-function validarNaoInterceptaAlmoco(
-    dataHoraInicio: Date,
-    dataHoraFim: Date,
-    horario: horarioFuncionamentoService.HorarioFuncionamentoConfig,
-): void {
-    if (estaDentroDoHorarioDeAlmoco(horario, dataHoraInicio, dataHoraFim)) {
-        throw new AppError(
-            `Agendamento não pode ocorrer no horário de almoço (${formatarMinutosComoHorario(horario.almocoInicioMinutos!)} às ${formatarMinutosComoHorario(horario.almocoFimMinutos!)}).`,
-            422,
         );
     }
 }
@@ -1337,101 +1289,55 @@ export async function simularLote(data: LoteAgendamentoData) {
             data.servicoId,
         );
 
-        return pacoteClienteRepository.transacionar(async (tx) => {
-            await agendamentoRepository.bloquearDiasAgendaNaTransacao(
-                tx,
-                data.slots.map((slot) =>
-                    converterParaData(montarDataHoraInicio(slot)),
-                ),
-            );
+        // Simulação só lê: sem locks e com número fixo de consultas.
+        const horariosDoLote = montarHorariosDoLote(
+            data.slots,
+            servico.duracaoMinutos,
+        );
+        const [horarios, bloqueios, ocupacao, vagas] = await Promise.all([
+            horarioFuncionamentoService.carregarConfiguracao(),
+            bloqueioRepository.listarTodos(),
+            agendamentoRepository.listarOcupacaoNosIntervalos(horariosDoLote),
+            calcularVagasDePacoteNaSimulacao(data, pacoteCliente),
+        ]);
+        const contexto: ContextoValidacaoLote = {
+            clienteId: data.clienteId,
+            servico,
+            horarios,
+            bloqueios,
+            ocupacao: [...ocupacao],
+        };
 
-            const disponiveis: SlotLote[] = [];
-            const conflitos: (SlotLote & { motivo: string })[] = [];
-            const aceitos: { inicio: Date; fim: Date }[] = [];
-            const saldoServico = data.pacoteClienteId
-                ? pacoteCliente?.servicos.find(
-                      (item) => item.servicoId === data.servicoId,
-                  )
-                : null;
-            let capacidadeCatalogo: number | null = null;
-            if (data.pacoteId) {
-                const resolvido = await resolverPacoteDoCatalogoNaTransacao(
-                    tx,
-                    data.clienteId,
-                    data.pacoteId,
-                    data.servicoId,
-                    false,
-                );
-                capacidadeCatalogo = resolvido.capacidade;
-            }
-            let vagasDePacote =
-                capacidadeCatalogo !== null
-                    ? capacidadeCatalogo
-                    : saldoServico
-                      ? saldoServico.quantidadeTotal -
-                        (saldoServico.usosAnteriores ?? 0) -
-                        (await tx.agendamento.count({
-                            where: {
-                                pacoteClienteId: data.pacoteClienteId,
-                                servicoId: data.servicoId,
-                                status: { not: StatusAgendamento.CANCELADO },
-                            },
-                        }))
-                      : Number.POSITIVE_INFINITY;
-
-            for (const slot of data.slots) {
-                try {
-                    const { dataHoraInicio, dataHoraFim } =
-                        await validarDisponibilidade(
-                            montarDataHoraInicio(slot),
-                            servico.duracaoMinutos,
-                            servico.permiteExtensaoFechamento,
-                            false,
-                            data.origem,
-                            undefined,
-                            false,
-                            undefined,
-                            {},
-                            false,
-                        );
-                    await agendamentoRepository.validarSobreposicaoNaTransacao(
-                        tx,
-                        {
-                            dataHoraInicio,
-                            dataHoraFim,
-                            clienteId: data.clienteId,
-                            intervalosAdicionais: aceitos,
-                        },
-                    );
-                    if (vagasDePacote > 0) {
-                        disponiveis.push(slot);
-                        aceitos.push({
-                            inicio: dataHoraInicio,
-                            fim: dataHoraFim,
-                        });
-                        vagasDePacote -= 1;
-                    } else {
-                        conflitos.push({
-                            ...slot,
-                            motivo: `Todos os ${capacidadeCatalogo ?? Math.max((saldoServico?.quantidadeTotal ?? 0) - (saldoServico?.usosAnteriores ?? 0), 0)} usos restantes deste serviço no pacote já estão agendados ou concluídos.`,
-                        });
-                    }
-                } catch (error) {
-                    const motivo =
-                        error instanceof AppError
-                            ? error.message
-                            : 'Erro ao validar disponibilidade do horário.';
-                    conflitos.push({ ...slot, motivo });
+        const disponiveis: SlotLote[] = [];
+        const conflitos: (SlotLote & { motivo: string })[] = [];
+        for (const horario of horariosDoLote) {
+            try {
+                validarHorarioDoLote(horario, contexto);
+            } catch (error) {
+                if (!(error instanceof AppError)) {
+                    throw error;
                 }
+                conflitos.push({ ...horario.slot, motivo: error.message });
+                continue;
             }
+            if (disponiveis.length >= vagas.restantes) {
+                conflitos.push({
+                    ...horario.slot,
+                    motivo: `Todos os ${vagas.total} usos restantes deste serviço no pacote já estão agendados ou concluídos.`,
+                });
+                continue;
+            }
+            disponiveis.push(horario.slot);
+            contexto.ocupacao.push({ ...horario, clienteId: data.clienteId });
+        }
 
-            return { disponiveis, conflitos };
-        });
+        return { disponiveis, conflitos };
     } catch (error) {
         if (error instanceof AppError) {
             throw error;
         }
 
+        console.error('Falha ao simular lote de agendamentos:', error);
         throw new AppError('Erro ao simular lote de agendamentos.', 500);
     }
 }
@@ -1535,6 +1441,7 @@ export async function criarLote(data: LoteAgendamentoData) {
             throw error;
         }
 
+        console.error('Falha ao criar lote de agendamentos:', error);
         throw new AppError('Erro ao criar lote de agendamentos.', 500);
     }
 }
@@ -1560,66 +1467,110 @@ function validarContratoLote(data: LoteAgendamentoData): void {
     }
 }
 
-interface ValidacaoLoteTransacional {
-    tx: Prisma.TransactionClient;
-    clienteId: string;
-    horarios: horarioFuncionamentoService.HorarioFuncionamentoConfig[];
-    bloqueios: Awaited<ReturnType<typeof bloqueioRepository.listarTodos>>;
+interface HorarioDoLote {
+    slot: SlotLote;
+    dataHoraInicio: Date;
+    dataHoraFim: Date;
 }
 
-async function validarDisponibilidadeNoLote(
-    slot: SlotLote,
-    servico: { duracaoMinutos: number; permiteExtensaoFechamento: boolean },
-    contexto: ValidacaoLoteTransacional,
-): Promise<{ dataHoraInicio: Date; dataHoraFim: Date }> {
-    const dataHoraInicio = converterParaData(montarDataHoraInicio(slot));
-    const dataHoraFim = adicionarMinutos(
-        dataHoraInicio,
-        servico.duracaoMinutos,
-    );
-    validarAntecedenciaMinima(dataHoraInicio);
-    const horario = await validarHorarioFuncionamento(
-        dataHoraInicio,
-        dataHoraFim,
-        servico.permiteExtensaoFechamento,
-        contexto.horarios,
-    );
-    validarNaoInterceptaAlmoco(dataHoraInicio, dataHoraFim, horario);
+interface ContextoValidacaoLote {
+    clienteId: string;
+    servico: { permiteExtensaoFechamento: boolean };
+    horarios: horarioFuncionamentoService.HorarioFuncionamentoConfig[];
+    bloqueios: Awaited<ReturnType<typeof bloqueioRepository.listarTodos>>;
+    /** Cresce com os horários aceitos, para detectar conflito dentro do lote. */
+    ocupacao: OcupacaoAgenda[];
+}
 
-    const bloqueio = bloqueioRepository.buscarConflitoEmLista(
-        contexto.bloqueios,
+function montarHorariosDoLote(
+    slots: SlotLote[],
+    duracaoMinutos: number,
+): HorarioDoLote[] {
+    return slots.map((slot) => {
+        const dataHoraInicio = converterParaData(montarDataHoraInicio(slot));
+        return {
+            slot,
+            dataHoraInicio,
+            dataHoraFim: adicionarMinutos(dataHoraInicio, duracaoMinutos),
+        };
+    });
+}
+
+/** Valida em memória, sem consultar o banco a cada horário. */
+function validarHorarioDoLote(
+    { dataHoraInicio, dataHoraFim }: HorarioDoLote,
+    contexto: ContextoValidacaoLote,
+): void {
+    validarMesmoDiaEmBrasilia(dataHoraInicio, dataHoraFim);
+    validarAntecedenciaMinima(dataHoraInicio);
+    const { motivos, bloqueio, horario } = coletarMotivosForaDoExpediente(
         dataHoraInicio,
         dataHoraFim,
+        contexto.servico.permiteExtensaoFechamento,
         'PAINEL',
+        contexto.horarios,
+        bloqueioRepository.buscarConflitoEmLista(
+            contexto.bloqueios,
+            dataHoraInicio,
+            dataHoraFim,
+            'PAINEL',
+        ),
     );
-    if (bloqueio) {
-        throw new AppError(
-            `Horário bloqueado pelo barbeiro: ${bloqueio.motivo}.`,
-            409,
+    rejeitarForaDoExpediente(motivos, bloqueio, horario);
+    validarSobreposicaoEmLista(contexto.ocupacao, {
+        clienteId: contexto.clienteId,
+        dataHoraInicio,
+        dataHoraFim,
+    });
+}
+
+async function calcularVagasDePacoteNaSimulacao(
+    data: LoteAgendamentoData,
+    pacoteCliente: pacoteClienteRepository.PacoteClienteComPacote | null,
+): Promise<{ restantes: number; total: number }> {
+    const { pacoteId } = data;
+    if (pacoteId) {
+        const { capacidade } = await pacoteClienteRepository.transacionar(
+            (tx) =>
+                resolverPacoteDoCatalogoNaTransacao(
+                    tx,
+                    data.clienteId,
+                    pacoteId,
+                    data.servicoId,
+                    false,
+                ),
         );
+        return { restantes: capacidade, total: capacidade };
     }
 
-    await agendamentoRepository.validarSobreposicaoNaTransacao(contexto.tx, {
-        dataHoraInicio,
-        dataHoraFim,
-        clienteId: contexto.clienteId,
-    });
-
-    return { dataHoraInicio, dataHoraFim };
+    const saldo = pacoteCliente?.servicos.find(
+        (item) => item.servicoId === data.servicoId,
+    );
+    if (!pacoteCliente || !saldo) {
+        return {
+            restantes: Number.POSITIVE_INFINITY,
+            total: Number.POSITIVE_INFINITY,
+        };
+    }
+    const total = Math.max(
+        saldo.quantidadeTotal - (saldo.usosAnteriores ?? 0),
+        0,
+    );
+    const ocupados =
+        await agendamentoRepository.contarNaoCanceladosPorPacoteEServico(
+            pacoteCliente.id,
+            data.servicoId,
+        );
+    return { restantes: total - ocupados, total };
 }
 
 function motivoFalhaLote(
-    error: unknown,
+    error: AppError,
 ):
     | 'conflito_horario'
     | 'fora_funcionamento'
     | 'bloqueio'
     | 'capacidade_pacote' {
-    if (!(error instanceof AppError)) {
-        return agendamentoRepository.isViolacaoDeSobreposicao(error)
-            ? 'conflito_horario'
-            : 'conflito_horario';
-    }
     if (error.message.startsWith('Horário bloqueado')) {
         return 'bloqueio';
     }
@@ -1690,69 +1641,64 @@ async function criarLoteComPacoteDoCatalogo(data: LoteAgendamentoData) {
                     undefined,
                     tx,
                 );
-                const criados: {
-                    agendamentoId: string;
-                    data: string;
-                    horario: string;
-                }[] = [];
-                const autoConclusaoSnapshots: SnapshotAutoConclusao[] = [];
-
-                for (const slot of data.slots) {
+                const horariosDoLote = montarHorariosDoLote(
+                    data.slots,
+                    servico.duracaoMinutos,
+                );
+                const contexto: ContextoValidacaoLote = {
+                    clienteId: data.clienteId,
+                    servico,
+                    horarios,
+                    bloqueios,
+                    ocupacao: [
+                        ...(await agendamentoRepository.listarOcupacaoNosIntervalos(
+                            horariosDoLote,
+                            tx,
+                        )),
+                    ],
+                };
+                for (const horario of horariosDoLote) {
                     try {
-                        const { dataHoraInicio, dataHoraFim } =
-                            await validarDisponibilidadeNoLote(slot, servico, {
-                                tx,
-                                clienteId: data.clienteId,
-                                horarios,
-                                bloqueios,
-                            });
-                        const agendamento =
-                            await agendamentoRepository.criarComNumeroNoPacoteNaTransacao(
-                                tx,
-                                {
-                                    clienteId: data.clienteId,
-                                    servicoId: data.servicoId,
-                                    origem,
-                                    precoUnitario: servico.preco,
-                                    pacoteClienteId: resolvido.pacoteClienteId,
-                                    loteId: lote.id,
-                                    dataHoraInicio,
-                                    dataHoraFim,
-                                    status: StatusAgendamento.AGENDADO,
-                                },
-                                resolvido.pacoteClienteId!,
-                                data.servicoId,
-                            );
-                        criados.push({
-                            agendamentoId: agendamento.id,
-                            data: slot.data,
-                            horario: slot.horario,
-                        });
-                        autoConclusaoSnapshots.push(agendamento);
+                        validarHorarioDoLote(horario, contexto);
                     } catch (error) {
-                        if (
-                            !(error instanceof AppError) &&
-                            !agendamentoRepository.isViolacaoDeSobreposicao(
-                                error,
-                            )
-                        ) {
+                        if (!(error instanceof AppError)) {
                             throw error;
                         }
-                        throw new AppError(
-                            error instanceof Error
-                                ? error.message
-                                : 'Erro ao validar disponibilidade do horário.',
-                            409,
-                            {
-                                ...(error instanceof AppError
-                                    ? error.details
-                                    : { code: 'CONFLITO_HORARIO' }),
-                                slot,
-                                motivo: motivoFalhaLote(error),
-                            },
-                        );
+                        throw new AppError(error.message, 409, {
+                            ...error.details,
+                            slot: horario.slot,
+                            motivo: motivoFalhaLote(error),
+                        });
                     }
+                    contexto.ocupacao.push({
+                        ...horario,
+                        clienteId: data.clienteId,
+                    });
                 }
+
+                const autoConclusaoSnapshots =
+                    await agendamentoRepository.criarLoteComNumerosNoPacoteNaTransacao(
+                        tx,
+                        horariosDoLote.map(
+                            ({ dataHoraInicio, dataHoraFim }) => ({
+                                clienteId: data.clienteId,
+                                servicoId: data.servicoId,
+                                origem,
+                                precoUnitario: servico.preco,
+                                loteId: lote.id,
+                                dataHoraInicio,
+                                dataHoraFim,
+                                status: StatusAgendamento.AGENDADO,
+                            }),
+                        ),
+                        resolvido.pacoteClienteId!,
+                        data.servicoId,
+                    );
+                const criados = autoConclusaoSnapshots.map(({ id }, indice) => ({
+                    agendamentoId: id,
+                    data: data.slots[indice].data,
+                    horario: data.slots[indice].horario,
+                }));
 
                 return {
                     loteId: lote.id,

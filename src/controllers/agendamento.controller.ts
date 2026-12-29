@@ -82,6 +82,7 @@ function handleError(error: unknown, reply: FastifyReply): void {
             ...(error.details ?? {}),
         });
     } else {
+        console.error('[AGENDAMENTO] Erro interno inesperado:', error);
         void reply.status(500).send({ message: 'Erro interno do servidor.' });
     }
 }
