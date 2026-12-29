@@ -8,6 +8,7 @@ import {
     Package,
     CircleMinus,
     Clock3,
+    Hourglass,
     CalendarRange,
     PhoneOff,
     ChartNoAxesColumnIncreasing,
@@ -34,6 +35,7 @@ const maisItems: SubNavItem[] = [
         to: '/horizonte-agenda',
         icon: CalendarRange,
     },
+    { label: 'Fila de espera', to: '/fila-espera', icon: Hourglass },
     { label: 'Números ignorados', to: '/numeros-ignorados', icon: PhoneOff },
     {
         label: 'Relatórios',
@@ -82,7 +84,7 @@ export function BottomNav() {
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="mais-opcoes-titulo"
-                    className="fixed inset-x-0 bottom-0 z-50 mx-auto w-full max-w-[600px] rounded-t-[28px] border-t border-[var(--color-border)] bg-[var(--color-surface)] px-6 pb-[max(env(safe-area-inset-bottom),24px)] pt-3 shadow-[0_-12px_40px_rgba(0,0,0,0.45)]"
+                    className="fixed inset-x-0 bottom-0 z-50 mx-auto max-h-[calc(100dvh-16px)] w-full max-w-[600px] overflow-y-auto rounded-t-[28px] border-t border-[var(--color-border)] bg-[var(--color-surface)] px-6 pb-[max(env(safe-area-inset-bottom),24px)] pt-3 shadow-[0_-12px_40px_rgba(0,0,0,0.45)]"
                 >
                     <button
                         type="button"
@@ -122,6 +124,7 @@ export function BottomNav() {
                                 'bg-sky-500/10 text-sky-400',
                                 'bg-emerald-500/10 text-emerald-400',
                                 'bg-cyan-500/10 text-cyan-400',
+                                'bg-violet-500/10 text-violet-400',
                                 'bg-[var(--color-danger-muted)] text-[var(--color-danger-text)]',
                                 'bg-orange-500/10 text-orange-400',
                             ];

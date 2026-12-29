@@ -20,6 +20,10 @@ import {
     buscarPacoteAtivoDoCliente,
     type PacoteClienteAtivo,
 } from '../services/pacoteCliente.service';
+import {
+    listarFilaEsperaOuVazia,
+    type EntradaFilaEspera,
+} from '../services/filaEspera.service';
 import { listarServicos, type Servico } from '../services/servicos.service';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -152,6 +156,8 @@ export function EditarAgendamentoPage() {
         partes: PartesHorarioAgendamento;
     } | null>(null);
     const [notificarCliente, setNotificarCliente] = useState(false);
+    const [fila, setFila] = useState<EntradaFilaEspera[]>([]);
+    const [oferecerFila, setOferecerFila] = useState(false);
 
     const [pacoteAtivo, setPacoteAtivo] = useState<PacoteClienteAtivo | null>(
         null,
@@ -205,6 +211,21 @@ export function EditarAgendamentoPage() {
     const horarioAlterado =
         horarioOriginal !== null &&
         horarioAgendamentoAlterado(horarioOriginal.partes, partesSelecionadas);
+    const esperandoNoDia = fila.filter(
+        (entrada) => entrada.data === horarioOriginal?.partes.data,
+    ).length;
+    const mostrarOfertaFila = horarioAlterado && esperandoNoDia > 0;
+
+    useEffect(() => {
+        let ativo = true;
+        void listarFilaEsperaOuVazia().then((resultado) => {
+            if (ativo) setFila(resultado);
+        });
+        return () => {
+            ativo = false;
+        };
+    }, []);
+
     const horarioOriginalRepresentavel =
         horarioOriginal !== null &&
         horarioRepresentavelNoSeletor(
@@ -491,6 +512,9 @@ export function EditarAgendamentoPage() {
                     : toIsoWithBrasiliaOffset(data, hora),
                 status: agendamento.status,
                 notificarCliente,
+                ...(mostrarOfertaFila && oferecerFila
+                    ? { oferecerFila: true }
+                    : {}),
                 // Sem caixa visível e sem trocar o serviço, o backend mantém o atual.
                 ...(adicionalMarcado
                     ? { servicoAdicionalId: adicionalMarcado.id }
@@ -871,6 +895,15 @@ export function EditarAgendamentoPage() {
                                 Notificar cliente sobre a mudança via WhatsApp
                             </span>
                         </label>
+
+                        {mostrarOfertaFila && (
+                            <Checkbox
+                                checked={oferecerFila}
+                                onChange={setOferecerFila}
+                            >
+                                {`Oferecer o horário antigo à fila de espera (${esperandoNoDia})`}
+                            </Checkbox>
+                        )}
 
                         {erro && (
                             <div

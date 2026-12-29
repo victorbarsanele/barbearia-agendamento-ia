@@ -156,6 +156,29 @@ export class FilaEsperaRepository {
         });
     }
 
+    /** Entradas ativas com a oferta que ainda espera resposta, se houver. */
+    async listarParaPainel(agora: Date, data?: string) {
+        const prisma = await this.getPrisma();
+        return prisma.entradaFilaEspera.findMany({
+            where: {
+                status: StatusEntradaFilaEspera.ATIVA,
+                ...(data ? { data: dataParaBanco(data) } : {}),
+            },
+            include: {
+                ...incluirServicos,
+                ofertas: {
+                    where: {
+                        status: { in: RESERVANDO },
+                        expiraEm: { gt: agora },
+                    },
+                    select: { inicio: true, expiraEm: true },
+                    take: 1,
+                },
+            },
+            orderBy: [{ data: 'asc' }, { criadoEm: 'asc' }, { id: 'asc' }],
+        });
+    }
+
     /**
      * Encerra uma entrada ativa e a oferta que ela tiver em aberto. Uma oferta em
      * CONFIRMANDO fica como está: o agendamento já está sendo gravado.

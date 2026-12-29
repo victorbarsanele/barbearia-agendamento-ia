@@ -117,6 +117,7 @@ export async function agendamentoRoutes(app: FastifyInstance): Promise<void> {
                             ],
                         },
                         notificarCliente: { type: 'boolean' },
+                        oferecerFila: { type: 'boolean' },
                         permitirForaDoExpediente: { type: 'boolean' },
                         permitirEncaixe: { type: 'boolean' },
                     },
@@ -143,6 +144,7 @@ export async function agendamentoRoutes(app: FastifyInstance): Promise<void> {
                     additionalProperties: false,
                     properties: {
                         notificarCliente: { type: 'boolean' },
+                        oferecerFila: { type: 'boolean' },
                         aplicarParaLote: { type: 'boolean' },
                     },
                 },

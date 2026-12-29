@@ -9,6 +9,7 @@ export default defineConfig({
         '**/overrideExpediente.spec.ts',
         '**/loteAgendamentoPacote.spec.ts',
         '**/numerosIgnorados.spec.ts',
+        '**/filaEspera.spec.ts',
         '**/horizonteAgenda.spec.ts',
         '**/bottom-sheet.spec.ts',
         '**/relatorios.spec.ts',
