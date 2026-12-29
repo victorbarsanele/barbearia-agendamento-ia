@@ -33,6 +33,8 @@ vi.mock('../repositories/agendamento.repository', () => ({
     criarNaTransacao: vi.fn(),
     criarComNumeroNoPacote: vi.fn(),
     criarComNumeroNoPacoteNaTransacao: vi.fn(),
+    criarLoteComNumerosNoPacoteNaTransacao: vi.fn(),
+    listarOcupacaoNosIntervalos: vi.fn(),
     criarEConcluirRetroativoComPacote: vi.fn(),
     bloquearDiasAgendaNaTransacao: vi.fn(),
     validarSobreposicaoNaTransacao: vi.fn(),
@@ -242,6 +244,22 @@ beforeEach(() => {
     vi.mocked(
         agendamentoRepository.validarSobreposicaoNaTransacao,
     ).mockResolvedValue(false);
+    vi.mocked(
+        agendamentoRepository.listarOcupacaoNosIntervalos,
+    ).mockResolvedValue([]);
+    vi.mocked(
+        agendamentoRepository.criarLoteComNumerosNoPacoteNaTransacao,
+    ).mockImplementation(async (_tx, itens, pacoteClienteId, servicoId) =>
+        itens.map((item, indice) => ({
+            id: `agendamento-lote-${indice + 1}`,
+            pacoteClienteId,
+            servicoId,
+            status: StatusAgendamento.AGENDADO,
+            concluido: false,
+            dataHoraInicio: item.dataHoraInicio,
+            dataHoraFim: item.dataHoraFim,
+        })),
+    );
     vi.mocked(
         agendamentoRepository.prepararEncaixeDaAtualizacaoNaTransacao,
     ).mockResolvedValue(false);
@@ -4197,6 +4215,15 @@ describe('agendamento.service.criarLote', () => {
     });
 });
 
+function slotsQuinzenais(quantidade: number) {
+    return Array.from({ length: quantidade }, (_, indice) => ({
+        data: new Date(Date.UTC(2026, 6, 21 + indice * 14))
+            .toISOString()
+            .slice(0, 10),
+        horario: '17:00',
+    }));
+}
+
 describe('agendamento.service.simularLote', () => {
     it('rejeita pacote arquivado sem ciclo ativo e sem persistir', async () => {
         transacaoMock.pacote.findUnique.mockResolvedValue({
@@ -4257,7 +4284,6 @@ describe('agendamento.service.simularLote', () => {
         vi.mocked(
             agendamentoRepository.contarNaoCanceladosPorPacoteEServico,
         ).mockResolvedValue(2);
-        transacaoMock.agendamento.count.mockResolvedValue(2);
 
         const resultado = await agendamentoService.simularLote({
             clienteId: clienteBase.id,
@@ -4280,13 +4306,15 @@ describe('agendamento.service.simularLote', () => {
     });
 
     it('retorna slots disponíveis e conflitos sem persistir nada', async () => {
-        vi.mocked(agendamentoRepository.validarSobreposicaoNaTransacao)
-            .mockResolvedValueOnce(false)
-            .mockRejectedValueOnce(
-                new AppError('Já existe um agendamento nesse horário.', 409, {
-                    code: 'CONFLITO_HORARIO',
-                }),
-            );
+        vi.mocked(
+            agendamentoRepository.listarOcupacaoNosIntervalos,
+        ).mockResolvedValue([
+            {
+                clienteId: 'outro-cliente',
+                dataHoraInicio: new Date('2026-07-21T11:15:00-03:00'),
+                dataHoraFim: new Date('2026-07-21T11:45:00-03:00'),
+            },
+        ]);
 
         const resultado = await agendamentoService.simularLote({
             clienteId: clienteBase.id,
@@ -4301,9 +4329,82 @@ describe('agendamento.service.simularLote', () => {
             { data: '2026-07-21', horario: '10:00' },
         ]);
         expect(resultado.conflitos).toHaveLength(1);
-        expect(resultado.conflitos[0].data).toBe('2026-07-21');
+        expect(resultado.conflitos[0]).toEqual({
+            data: '2026-07-21',
+            horario: '11:00',
+            motivo: 'Já existe um agendamento nesse horário.',
+        });
         expect(agendamentoRepository.criar).not.toHaveBeenCalled();
         expect(loteAgendamentoRepository.criar).not.toHaveBeenCalled();
+    });
+
+    it.each([1, 13, 20])(
+        'simula %i horários com número fixo de consultas, sem transação nem lock',
+        async (quantidade) => {
+            const resultado = await agendamentoService.simularLote({
+                clienteId: clienteBase.id,
+                servicoId: servicoBase.id,
+                slots: slotsQuinzenais(quantidade),
+            });
+
+            expect(resultado.disponiveis).toHaveLength(quantidade);
+            expect(resultado.conflitos).toEqual([]);
+            expect(
+                horarioFuncionamentoRepository.listarTodos,
+            ).toHaveBeenCalledOnce();
+            expect(bloqueioRepository.listarTodos).toHaveBeenCalledOnce();
+            expect(
+                agendamentoRepository.listarOcupacaoNosIntervalos,
+            ).toHaveBeenCalledOnce();
+            expect(agendamentoRepository.buscarConflito).not.toHaveBeenCalled();
+            expect(bloqueioRepository.buscarConflito).not.toHaveBeenCalled();
+            expect(pacoteClienteRepository.transacionar).not.toHaveBeenCalled();
+            expect(
+                agendamentoRepository.bloquearDiasAgendaNaTransacao,
+            ).not.toHaveBeenCalled();
+        },
+    );
+
+    it('detecta horários do próprio lote que se sobrepõem', async () => {
+        const resultado = await agendamentoService.simularLote({
+            clienteId: clienteBase.id,
+            servicoId: servicoBase.id,
+            slots: [
+                { data: '2026-07-21', horario: '10:00' },
+                { data: '2026-07-21', horario: '10:15' },
+                { data: '2026-07-21', horario: '10:30' },
+            ],
+        });
+
+        expect(resultado.disponiveis.map(({ horario }) => horario)).toEqual([
+            '10:00',
+            '10:30',
+        ]);
+        expect(resultado.conflitos).toMatchObject([{ horario: '10:15' }]);
+    });
+
+    it('registra a causa e devolve erro do lote quando a leitura falha', async () => {
+        const erro = new Error('banco indisponível');
+        vi.mocked(
+            agendamentoRepository.listarOcupacaoNosIntervalos,
+        ).mockRejectedValueOnce(erro);
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        try {
+            await expect(
+                agendamentoService.simularLote({
+                    clienteId: clienteBase.id,
+                    servicoId: servicoBase.id,
+                    slots: slotsQuinzenais(1),
+                }),
+            ).rejects.toMatchObject({
+                statusCode: 500,
+                message: 'Erro ao simular lote de agendamentos.',
+            });
+            expect(log).toHaveBeenCalledWith(expect.any(String), erro);
+        } finally {
+            log.mockRestore();
+        }
     });
 });
 
@@ -4362,9 +4463,6 @@ describe('agendamento.service lote com pacoteId', () => {
         vi.mocked(loteAgendamentoRepository.criar).mockResolvedValue({
             id: 'lote-1',
         } as never);
-        vi.mocked(
-            agendamentoRepository.criarComNumeroNoPacoteNaTransacao,
-        ).mockResolvedValue(agendamentoAtual as never);
 
         const resultado = await agendamentoService.criarLote({
             ...payloadComCatalogo,
@@ -4374,13 +4472,15 @@ describe('agendamento.service lote com pacoteId', () => {
         expect(resultado.criados).toHaveLength(1);
         expect(resultado.falhados).toEqual([]);
         expect(
-            agendamentoRepository.criarComNumeroNoPacoteNaTransacao,
+            agendamentoRepository.criarLoteComNumerosNoPacoteNaTransacao,
         ).toHaveBeenCalledWith(
             transacaoMock,
-            expect.objectContaining({
-                precoUnitario: servicoComPreco.preco,
-                origem: OrigemAgendamento.PAINEL,
-            }),
+            [
+                expect.objectContaining({
+                    precoUnitario: servicoComPreco.preco,
+                    origem: OrigemAgendamento.PAINEL,
+                }),
+            ],
             expect.any(String),
             servicoBase.id,
         );
@@ -4531,9 +4631,6 @@ describe('agendamento.service lote com pacoteId', () => {
         vi.mocked(loteAgendamentoRepository.criar).mockResolvedValue({
             id: 'lote-1',
         } as never);
-        vi.mocked(
-            agendamentoRepository.criarComNumeroNoPacoteNaTransacao,
-        ).mockResolvedValue(agendamentoAtual as never);
 
         const resultado =
             await agendamentoService.criarLote(payloadComCatalogo);
@@ -4572,12 +4669,14 @@ describe('agendamento.service lote com pacoteId', () => {
             id: 'lote-1',
         } as never);
         vi.mocked(
-            agendamentoRepository.validarSobreposicaoNaTransacao,
-        ).mockRejectedValueOnce(
-            new AppError('Você já tem agendamento nesse horário.', 409, {
-                code: 'CONFLITO_HORARIO',
-            }),
-        );
+            agendamentoRepository.listarOcupacaoNosIntervalos,
+        ).mockResolvedValue([
+            {
+                clienteId: clienteBase.id,
+                dataHoraInicio: new Date('2026-07-21T10:00:00-03:00'),
+                dataHoraFim: new Date('2026-07-21T10:30:00-03:00'),
+            },
+        ]);
 
         await expect(
             agendamentoService.criarLote(payloadComCatalogo),
@@ -4589,7 +4688,51 @@ describe('agendamento.service lote com pacoteId', () => {
                 motivo: 'conflito_horario',
             },
         });
+        expect(
+            agendamentoRepository.criarLoteComNumerosNoPacoteNaTransacao,
+        ).not.toHaveBeenCalled();
     });
+
+    it.each([13, 20])(
+        'cria %i horários com uma leitura de ocupação e uma inserção',
+        async (quantidade) => {
+            vi.mocked(
+                pacoteClienteRepository.buscarAtivoPorClienteId,
+            ).mockResolvedValue(null);
+            transacaoMock.servico.findUnique.mockResolvedValue(servicoBase);
+            transacaoMock.pacote.findUnique.mockResolvedValue(
+                pacoteCatalogo(20),
+            );
+            vi.mocked(
+                pacoteClienteRepository.criarNaTransacao,
+            ).mockResolvedValue({ id: 'pacote-cliente-novo' } as never);
+            vi.mocked(loteAgendamentoRepository.criar).mockResolvedValue({
+                id: 'lote-1',
+            } as never);
+            const slots = slotsQuinzenais(quantidade);
+
+            const resultado = await agendamentoService.criarLote({
+                ...payloadComCatalogo,
+                slots,
+            });
+
+            expect(
+                resultado.criados.map(({ data, horario }) => ({
+                    data,
+                    horario,
+                })),
+            ).toEqual(slots);
+            expect(
+                agendamentoRepository.listarOcupacaoNosIntervalos,
+            ).toHaveBeenCalledExactlyOnceWith(expect.any(Array), transacaoMock);
+            expect(
+                agendamentoRepository.criarLoteComNumerosNoPacoteNaTransacao,
+            ).toHaveBeenCalledOnce();
+            expect(
+                agendamentoRepository.validarSobreposicaoNaTransacao,
+            ).not.toHaveBeenCalled();
+        },
+    );
 });
 
 describe('agendamento.service.cancelar com aplicarParaLote', () => {

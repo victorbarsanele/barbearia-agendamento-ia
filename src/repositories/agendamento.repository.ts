@@ -11,6 +11,10 @@ import prisma from '../lib/prisma';
 import type { SnapshotAutoConclusao } from '../lib/auto-conclusao-events';
 import { maximoSimultaneoNoIntervalo } from '../utils/limite-encaixe';
 import {
+    criarErroDeSobreposicao,
+    type OcupacaoAgenda,
+} from '../utils/sobreposicao-agenda';
+import {
     chaveDataEmBrasilia,
     intervaloDoDiaEmBrasilia,
 } from '../utils/dia-semana';
@@ -92,11 +96,33 @@ export async function bloquearDiasAgendaNaTransacao(
     const dias = [...new Set(instantes.map(numeroDiaLocal))].sort(
         (a, b) => a - b,
     );
-    for (const dia of dias) {
-        await tx.$executeRaw(
-            Prisma.sql`SELECT pg_advisory_xact_lock(${NAMESPACE_LOCK_AGENDA}, ${dia})`,
-        );
-    }
+    if (dias.length === 0) return;
+    // Uma única ida ao banco; unnest preserva a ordem crescente dos locks.
+    await tx.$executeRaw(
+        Prisma.sql`SELECT pg_advisory_xact_lock(${NAMESPACE_LOCK_AGENDA}::int, dia) FROM unnest(${dias}::int[]) AS dia`,
+    );
+}
+
+/** Agendamentos não cancelados que cruzam algum dos intervalos. */
+export async function listarOcupacaoNosIntervalos(
+    intervalos: readonly { dataHoraInicio: Date; dataHoraFim: Date }[],
+    tx?: Transacao,
+): Promise<OcupacaoAgenda[]> {
+    if (intervalos.length === 0) return [];
+    return (tx ?? prisma).agendamento.findMany({
+        where: {
+            status: { not: StatusAgendamento.CANCELADO },
+            OR: intervalos.map(({ dataHoraInicio, dataHoraFim }) => ({
+                dataHoraInicio: { lt: dataHoraFim },
+                dataHoraFim: { gt: dataHoraInicio },
+            })),
+        },
+        select: {
+            clienteId: true,
+            dataHoraInicio: true,
+            dataHoraFim: true,
+        },
+    });
 }
 
 export async function validarSobreposicaoNaTransacao(
@@ -104,7 +130,6 @@ export async function validarSobreposicaoNaTransacao(
     params: BuscarConflitoParams & {
         permitirEncaixe?: boolean;
         clienteId?: string;
-        intervalosAdicionais?: IntervaloAgenda[];
     },
 ): Promise<boolean> {
     const conflitos = await tx.agendamento.findMany({
@@ -122,29 +147,17 @@ export async function validarSobreposicaoNaTransacao(
             dataHoraFim: true,
         },
     });
-    const intervalosAdicionais = (params.intervalosAdicionais ?? []).filter(
-        ({ inicio, fim }) =>
-            inicio < params.dataHoraFim && fim > params.dataHoraInicio,
-    );
-    const intervalos = [
-        ...conflitos.map(({ dataHoraInicio, dataHoraFim }) => ({
+    const intervalos: IntervaloAgenda[] = conflitos.map(
+        ({ dataHoraInicio, dataHoraFim }) => ({
             inicio: dataHoraInicio,
             fim: dataHoraFim,
-        })),
-        ...intervalosAdicionais,
-    ];
+        }),
+    );
     if (intervalos.length === 0) return false;
 
     if (!params.permitirEncaixe) {
-        const conflitoMesmoCliente = conflitos.some(
-            ({ clienteId }) => clienteId === params.clienteId,
-        );
-        throw new AppError(
-            conflitoMesmoCliente
-                ? 'Você já tem agendamento nesse horário.'
-                : 'Já existe um agendamento nesse horário.',
-            409,
-            { code: 'CONFLITO_HORARIO' },
+        throw criarErroDeSobreposicao(
+            conflitos.some(({ clienteId }) => clienteId === params.clienteId),
         );
     }
 
@@ -382,13 +395,14 @@ export async function criar(
     }
 }
 
-async function encontrarNumeroNoPacote(
+async function listarNumerosLivresNoPacote(
     tx: Transacao,
     pacoteClienteId: string,
     servicoId: string,
+    quantidade: number,
     ignorarAgendamentoId?: string,
 ): Promise<{
-    numero: number | null;
+    numeros: number[];
     usosRestantes: number;
 }> {
     // Chamadores de linhas existentes travam Agendamento antes; slot novo ainda não tem linha.
@@ -424,23 +438,47 @@ async function encontrarNumeroNoPacote(
         ocupados.map(({ numeroNoPacote }) => numeroNoPacote),
     );
 
+    const numeros: number[] = [];
     for (
         let numero = saldo.usosAnteriores + 1;
-        numero <= saldo.quantidadeTotal;
+        numero <= saldo.quantidadeTotal && numeros.length < quantidade;
         numero += 1
     ) {
         if (!ocupadosSet.has(numero)) {
-            return {
-                numero,
-                usosRestantes: saldo.quantidadeTotal - saldo.usosAnteriores,
-            };
+            numeros.push(numero);
         }
     }
 
     return {
-        numero: null,
+        numeros,
         usosRestantes: saldo.quantidadeTotal - saldo.usosAnteriores,
     };
+}
+
+function criarErroDePacoteSemNumeroLivre(usosRestantes: number): AppError {
+    return new AppError(
+        `Todos os ${usosRestantes} usos restantes deste serviço no pacote já estão agendados ou concluídos.`,
+        400,
+    );
+}
+
+async function encontrarNumeroNoPacote(
+    tx: Transacao,
+    pacoteClienteId: string,
+    servicoId: string,
+    ignorarAgendamentoId?: string,
+): Promise<{
+    numero: number | null;
+    usosRestantes: number;
+}> {
+    const { numeros, usosRestantes } = await listarNumerosLivresNoPacote(
+        tx,
+        pacoteClienteId,
+        servicoId,
+        1,
+        ignorarAgendamentoId,
+    );
+    return { numero: numeros[0] ?? null, usosRestantes };
 }
 
 async function reservarNumeroNoPacote(
@@ -459,10 +497,7 @@ async function reservarNumeroNoPacote(
         return resultado.numero;
     }
 
-    throw new AppError(
-        `Todos os ${resultado.usosRestantes} usos restantes deste serviço no pacote já estão agendados ou concluídos.`,
-        400,
-    );
+    throw criarErroDePacoteSemNumeroLivre(resultado.usosRestantes);
 }
 
 export async function reservarNumeroNoPacoteOportunistaNaTransacao(
@@ -554,6 +589,63 @@ export async function criarComNumeroNoPacoteNaTransacao(
             });
         }
 
+        throw error;
+    }
+}
+
+/**
+ * Insere o lote inteiro com número fixo de idas ao banco.
+ * O chamador já deve ter travado os dias e validado a sobreposição dos horários.
+ */
+export async function criarLoteComNumerosNoPacoteNaTransacao(
+    tx: Transacao,
+    itens: Omit<SalvarAgendamentoData, 'numeroNoPacote' | 'encaixe'>[],
+    pacoteClienteId: string,
+    servicoId: string,
+): Promise<SnapshotAutoConclusao[]> {
+    const { numeros, usosRestantes } = await listarNumerosLivresNoPacote(
+        tx,
+        pacoteClienteId,
+        servicoId,
+        itens.length,
+    );
+    if (numeros.length < itens.length) {
+        throw criarErroDePacoteSemNumeroLivre(usosRestantes);
+    }
+
+    try {
+        const criados = await tx.agendamento.createManyAndReturn({
+            data: itens.map((item, indice) => ({
+                ...item,
+                pacoteClienteId,
+                numeroNoPacote: numeros[indice],
+                encaixe: false,
+            })),
+            select: {
+                id: true,
+                pacoteClienteId: true,
+                servicoId: true,
+                status: true,
+                concluido: true,
+                dataHoraInicio: true,
+                dataHoraFim: true,
+            },
+        });
+        // O banco não garante a ordem do retorno; os inícios são únicos no lote.
+        const porInicio = new Map(
+            criados.map((criado) => [criado.dataHoraInicio.getTime(), criado]),
+        );
+        return itens.map((item) => {
+            const criado = porInicio.get(item.dataHoraInicio.getTime());
+            if (!criado) {
+                throw new Error('Agendamento do lote não retornado pelo banco.');
+            }
+            return criado;
+        });
+    } catch (error) {
+        if (isViolacaoDeSobreposicao(error)) {
+            throw criarErroDeSobreposicao(false);
+        }
         throw error;
     }
 }

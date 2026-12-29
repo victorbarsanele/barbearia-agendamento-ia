@@ -94,6 +94,7 @@ export function buscarConflitoEmLista(
 
             if (bloqueio.recorrencia === 'SEMANAL') {
                 return (
+                    bloqueio.diaSemana === inicioEmBrasilia.getDay() &&
                     bloqueio.horaInicioMinutos !== null &&
                     bloqueio.horaFimMinutos !== null &&
                     bloqueio.horaInicioMinutos < fimMinutos &&
