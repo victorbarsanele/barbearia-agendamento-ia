@@ -10,6 +10,8 @@ import {
 } from './lembrete-agendamento.service';
 import {
     LEMBRETE_TEXTO_CONFIRMAR,
+    LEMBRETE_TEXTO_CONFIRMAR_AMANHA,
+    LEMBRETE_TEXTO_CONFIRMAR_HOJE,
     LEMBRETE_TEXTO_INATIVO,
     LEMBRETE_TEXTO_REMARCAR,
 } from '../whatsapp/ycloud-lembrete';
@@ -130,6 +132,41 @@ describe('lembrete template payload', () => {
                 (button) => button.parameters[0]?.payload,
             ),
         ).toEqual(['lembrete:confirmar:id-2', 'lembrete:remarcar:id-2']);
+    });
+});
+
+describe('template com Cancelar', () => {
+    const enviar = async () => {
+        await enviarLembreteAgendamento('agendamento-1', AGORA_TESTE);
+        const [, nome, , botoes] = mocks.sendYCloudTemplate.mock.calls.at(-1)!;
+        return {
+            nome,
+            payloads: botoes.map(
+                (botao: { parameters: { payload: string }[] }) =>
+                    botao.parameters[0]!.payload,
+            ),
+        };
+    };
+
+    it('usa o v3 com três botões quando o lembrete diário vale para o telefone', async () => {
+        vi.stubEnv('LEMBRETE_DIARIO_ENABLED', 'true');
+        await expect(enviar()).resolves.toEqual({
+            nome: 'lembrete_agendamento_v3',
+            payloads: [
+                'lembrete:confirmar:agendamento-1',
+                'lembrete:remarcar:agendamento-1',
+                'lembrete:cancelar:agendamento-1',
+            ],
+        });
+    });
+
+    it('mantém o v2 com a flag desligada ou fora da allowlist', async () => {
+        expect((await enviar()).nome).toBe('lembrete_agendamento_v2');
+        vi.stubEnv('LEMBRETE_DIARIO_ENABLED', 'true');
+        vi.stubEnv('LEMBRETE_DIARIO_ALLOWLIST', '5511888888888');
+        const { nome, payloads } = await enviar();
+        expect(nome).toBe('lembrete_agendamento_v2');
+        expect(payloads).toHaveLength(2);
     });
 });
 
@@ -340,12 +377,32 @@ describe('processarCliqueLembrete', () => {
         agendamentoId: 'agendamento-1',
     };
 
+    // Início: 07/11 às 15:05 em Brasília.
+    it.each([
+        ['2026-11-07T00:00:00Z', LEMBRETE_TEXTO_CONFIRMAR_AMANHA],
+        ['2026-11-07T02:59:00Z', LEMBRETE_TEXTO_CONFIRMAR_AMANHA],
+        ['2026-11-07T03:00:00Z', LEMBRETE_TEXTO_CONFIRMAR_HOJE],
+        ['2026-11-05T12:00:00Z', LEMBRETE_TEXTO_CONFIRMAR],
+    ])('às %s responde "%s"', async (agora, texto) => {
+        await expect(
+            processarCliqueLembrete('5511999999999', action, new Date(agora)),
+        ).resolves.toBe(texto);
+    });
+
     it('confirms active matching appointment idempotently', async () => {
         await expect(
-            processarCliqueLembrete('5511999999999', action),
+            processarCliqueLembrete(
+                '5511999999999',
+                action,
+                new Date('2026-11-05T12:00:00Z'),
+            ),
         ).resolves.toBe(LEMBRETE_TEXTO_CONFIRMAR);
         await expect(
-            processarCliqueLembrete('5511999999999', action),
+            processarCliqueLembrete(
+                '5511999999999',
+                action,
+                new Date('2026-11-05T12:00:00Z'),
+            ),
         ).resolves.toBe(LEMBRETE_TEXTO_CONFIRMAR);
         expect(mocks.repository.confirmarPorCliente).toHaveBeenCalledTimes(2);
     });

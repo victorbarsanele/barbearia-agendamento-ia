@@ -31,11 +31,13 @@ export type WhatsAppInteractiveMessage = InteractiveButtons | InteractiveList;
 
 export type ReativacaoButtonAction = 'agendar' | 'optout';
 
-export interface LembreteButtonAction {
-    type: 'lembrete';
-    action: 'confirmar' | 'remarcar';
-    agendamentoId: string;
-}
+export type LembreteButtonAction =
+    | {
+          type: 'lembrete';
+          action: 'confirmar' | 'remarcar';
+          agendamentoId: string;
+      }
+    | { type: 'lembrete'; action: 'cancelar'; agendamentoId: string };
 
 export interface FilaEsperaButtonAction {
     type: 'fila-espera';

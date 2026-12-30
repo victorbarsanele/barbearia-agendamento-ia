@@ -186,6 +186,8 @@ model Agendamento {
 model LembreteAgendamentoEnvio {
   id                String                         @id @default(cuid())
   agendamentoId     String
+  // Horário avisado: remarcar o agendamento permite um novo lembrete.
+  dataHoraAgendada  DateTime?                      @db.Timestamptz(3)
   providerMessageId String?
   status            StatusLembreteAgendamentoEnvio @default(PENDENTE)
   motivoFalha       String?

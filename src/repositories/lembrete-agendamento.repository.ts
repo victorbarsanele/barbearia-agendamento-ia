@@ -12,6 +12,7 @@ export interface AgendamentoParaLembrete {
     dataHoraInicio: Date;
     cliente: { nome: string; telefone: string };
     servico: { nome: string };
+    servicoAdicional?: { nome: string } | null;
 }
 
 export interface UltimoLembreteAgendamento {
@@ -42,6 +43,11 @@ export type ResultadoReservaLembrete =
 export interface LembreteAgendamentoRepository {
     obterAgendamento(id: string): Promise<AgendamentoParaLembrete | null>;
     obterUltimo(id: string): Promise<UltimoLembreteAgendamento | null>;
+    /** Agendamentos ativos com início em [inicio, fim). */
+    listarParaLembreteDiario(
+        inicio: Date,
+        fim: Date,
+    ): Promise<AgendamentoParaLembrete[]>;
     reservar(id: string, agora: Date): Promise<ResultadoReservaLembrete>;
     marcarAceito(
         id: string,
@@ -123,6 +129,22 @@ export class PrismaLembreteAgendamentoRepository implements LembreteAgendamentoR
         });
     }
 
+    async listarParaLembreteDiario(
+        inicio: Date,
+        fim: Date,
+    ): Promise<AgendamentoParaLembrete[]> {
+        const prisma = await this.getPrisma();
+        return prisma.agendamento.findMany({
+            where: {
+                status: { in: STATUS_ATIVO },
+                concluido: false,
+                dataHoraInicio: { gte: inicio, lt: fim },
+            },
+            orderBy: { dataHoraInicio: 'asc' },
+            select: selectAgendamento,
+        });
+    }
+
     async reservar(id: string, agora: Date): Promise<ResultadoReservaLembrete> {
         const prisma = await this.getPrisma();
         return prisma.$transaction(async (tx) => {
@@ -149,7 +171,13 @@ export class PrismaLembreteAgendamentoRepository implements LembreteAgendamentoR
 
             const ultimaTentativa = await tx.lembreteAgendamentoEnvio.findFirst(
                 {
-                    where: { agendamentoId: id },
+                    where: {
+                        agendamentoId: id,
+                        OR: [
+                            { dataHoraAgendada: agendamento.dataHoraInicio },
+                            { dataHoraAgendada: null },
+                        ],
+                    },
                     orderBy: { criadoEm: 'desc' },
                     select: { status: true },
                 },
@@ -170,6 +198,7 @@ export class PrismaLembreteAgendamentoRepository implements LembreteAgendamentoR
             const envio = await tx.lembreteAgendamentoEnvio.create({
                 data: {
                     agendamentoId: id,
+                    dataHoraAgendada: agendamento.dataHoraInicio,
                     status: StatusLembreteAgendamentoEnvio.PENDENTE,
                 },
                 select: { id: true },

@@ -1,4 +1,5 @@
 import { StatusAgendamento } from '@prisma/client';
+import { chaveDataEmBrasilia } from '../utils/dia-semana';
 import { nomeDoAtendimento } from '../utils/servico-adicional';
 import type { LembreteButtonAction } from '../whatsapp/types';
 import { AppError } from '../lib/app-error';
@@ -9,7 +10,10 @@ import {
 } from '../repositories/lembrete-agendamento.repository';
 import { numeroEstaIgnorado } from './numero-ignorado-whatsapp.service';
 import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
-import { getWhatsAppProvider } from '../whatsapp/config';
+import {
+    getWhatsAppProvider,
+    isLembreteDiarioAtivoPara,
+} from '../whatsapp/config';
 import { canonicalizeYCloudPhone } from '../whatsapp/ycloud-inbound.adapter';
 import {
     sendYCloudTemplate,
@@ -18,9 +22,11 @@ import {
 } from '../whatsapp/ycloud-outbound.adapter';
 import {
     criarPayloadLembrete,
-    LEMBRETE_TEMPLATE_IDIOMA,
     LEMBRETE_TEMPLATE_NOME,
+    LEMBRETE_TEMPLATE_NOME_COM_CANCELAR,
     LEMBRETE_TEXTO_CONFIRMAR,
+    LEMBRETE_TEXTO_CONFIRMAR_AMANHA,
+    LEMBRETE_TEXTO_CONFIRMAR_HOJE,
     LEMBRETE_TEXTO_INATIVO,
     LEMBRETE_TEXTO_REMARCAR,
 } from '../whatsapp/ycloud-lembrete';
@@ -96,11 +102,15 @@ export function montarParametrosTemplateLembrete(
 
 export function montarBotoesTemplateLembrete(
     agendamentoId: string,
+    comCancelar = false,
 ): YCloudTemplateButtonComponent[] {
-    return (['confirmar', 'remarcar'] as const).map((action, index) => ({
+    const acoes: LembreteButtonAction['action'][] = comCancelar
+        ? ['confirmar', 'remarcar', 'cancelar']
+        : ['confirmar', 'remarcar'];
+    return acoes.map((action, index) => ({
         type: 'button',
         sub_type: 'quick_reply',
-        index: index as 0 | 1,
+        index: index as 0 | 1 | 2,
         parameters: [
             {
                 type: 'payload',
@@ -194,14 +204,17 @@ export async function enviarLembreteAgendamento(
     const reserva = await repository.reservar(agendamentoId, agora);
     validarReserva(reserva);
     const aceitoEm = new Date();
+    const comCancelar = isLembreteDiarioAtivoPara(telefone);
     let providerMessageId: string;
 
     try {
         const response = await sendYCloudTemplate(
             telefone,
-            LEMBRETE_TEMPLATE_NOME,
+            comCancelar
+                ? LEMBRETE_TEMPLATE_NOME_COM_CANCELAR
+                : LEMBRETE_TEMPLATE_NOME,
             montarParametrosTemplateLembrete(reserva.agendamento),
-            montarBotoesTemplateLembrete(agendamentoId),
+            montarBotoesTemplateLembrete(agendamentoId, comCancelar),
         );
         if (!response.id?.trim()) {
             throw new Error('Resposta YCloud sem ID da mensagem.');
@@ -260,9 +273,28 @@ export async function enviarLembreteAgendamento(
     );
 }
 
+/** Texto que registra o lembrete no histórico da conversa com o Gemini. */
+export function montarTextoLembrete(
+    agendamento: AgendamentoParaLembrete,
+): string {
+    return `Lembrete do seu horário: ${nomeDoAtendimento(agendamento.servico, agendamento.servicoAdicional)}, ${formatarData(agendamento.dataHoraInicio)} às ${formatarHorario(agendamento.dataHoraInicio)}. Você confirma sua presença?`;
+}
+
+function textoDeConfirmacao(dataHoraInicio: Date, agora: Date): string {
+    const dia = chaveDataEmBrasilia(dataHoraInicio);
+    if (dia === chaveDataEmBrasilia(agora)) {
+        return LEMBRETE_TEXTO_CONFIRMAR_HOJE;
+    }
+    // Brasília não tem horário de verão: somar 24 h sempre cai no dia seguinte.
+    const amanha = new Date(agora.getTime() + 24 * 60 * 60 * 1000);
+    return dia === chaveDataEmBrasilia(amanha)
+        ? LEMBRETE_TEXTO_CONFIRMAR_AMANHA
+        : LEMBRETE_TEXTO_CONFIRMAR;
+}
+
 export async function processarCliqueLembrete(
     telefone: string,
-    action: LembreteButtonAction,
+    action: Exclude<LembreteButtonAction, { action: 'cancelar' }>,
     agora = new Date(),
 ): Promise<string> {
     const repository = getLembreteAgendamentoRepository();
@@ -282,7 +314,9 @@ export async function processarCliqueLembrete(
             telefone,
             agora,
         );
-        return confirmado ? LEMBRETE_TEXTO_CONFIRMAR : LEMBRETE_TEXTO_INATIVO;
+        return confirmado
+            ? textoDeConfirmacao(agendamento.dataHoraInicio, agora)
+            : LEMBRETE_TEXTO_INATIVO;
     }
 
     const registrado = await repository.registrarContextoRemarcacao(

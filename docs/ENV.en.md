@@ -144,3 +144,15 @@ Requires `WHATSAPP_PROVIDER=ycloud`, the interactive flow enabled and the `ofert
 | `FILA_ESPERA_HORA_FIM` | No | `21` | Integer from `1` to `24`, after the start | Hour when sending stops. |
 
 An invalid value aborts startup.
+
+## Daily reminder
+
+Every day, at the configured hour, sends a reminder for each active appointment of the next day. Requires `WHATSAPP_PROVIDER=ycloud` and the `lembrete_agendamento_v3` template approved by Meta (`pt_BR`, three parameters: service, date and time; quick replies in this order: Confirmar, Remarcar, Cancelar). The dashboard's manual reminder uses the same template for phones where the daily reminder is active, and `lembrete_agendamento_v2` for the others. The Cancelar button relies on `WHATSAPP_INTERACTIVE_ENABLED` and `WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED`; without them the customer is asked to type instead.
+
+| Variable | Required | Default | Format | Effect |
+| --- | --- | --- | --- | --- |
+| `LEMBRETE_DIARIO_ENABLED` | No | `false` | Active only when `true` | Turns the daily reminder on. |
+| `LEMBRETE_DIARIO_ALLOWLIST` | No | empty | Comma-separated phones | Restricts it by phone; empty means everyone. |
+| `LEMBRETE_DIARIO_HORA` | No | `21` | Integer from `0` to `23`; an invalid value aborts startup | Sending hour, Brasília time. |
+
+If the server restarts within one hour of the sending time, sending resumes without repeating anyone. After that, the day's reminders are not sent.
