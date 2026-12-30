@@ -43,6 +43,10 @@ vi.mock('../services/reativacao-status.service', () => statusReativacaoMock);
 vi.mock('../services/lembrete-agendamento.service', () => lembreteMock);
 const filaMock = vi.hoisted(() => ({ processarCliqueOferta: vi.fn() }));
 vi.mock('../services/fila-espera-atendimento.service', () => filaMock);
+const cancelarMock = vi.hoisted(() => ({
+    pedirCancelamentoPeloLembrete: vi.fn(),
+}));
+vi.mock('../services/interactive-my-appointments.service', () => cancelarMock);
 vi.mock('../services/whatsapp-incoming-message.service', () => ({
     processarMensagemRecebida: vi.fn(),
 }));
@@ -219,6 +223,31 @@ describe('YCloud webhook controller', () => {
         processedMock.mockResolvedValueOnce(true);
         await clicar();
         expect(filaMock.processarCliqueOferta).toHaveBeenCalledOnce();
+    });
+
+    it('routes the reminder cancel button once, without confirming or replying twice', async () => {
+        const clicar = () =>
+            receberYCloudWebhook(
+                makeRequest(
+                    buttonBody('lembrete:cancelar:agendamento-1', 'Cancelar'),
+                ),
+                makeReply(),
+            );
+        await clicar();
+
+        expect(cancelarMock.pedirCancelamentoPeloLembrete).toHaveBeenCalledWith(
+            '5511999999999',
+            'agendamento-1',
+        );
+        expect(reminderMock).not.toHaveBeenCalled();
+        expect(sendTextMock).not.toHaveBeenCalled();
+        expect(registerMock).toHaveBeenCalledOnce();
+
+        processedMock.mockResolvedValueOnce(true);
+        await clicar();
+        expect(
+            cancelarMock.pedirCancelamentoPeloLembrete,
+        ).toHaveBeenCalledOnce();
     });
 
     it('leaves reminder click reprocessable when fixed response fails', async () => {

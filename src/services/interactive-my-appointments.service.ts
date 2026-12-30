@@ -27,7 +27,12 @@ import {
     selecaoDeTroca,
     type AppointmentInteractiveAction,
 } from '../whatsapp/interactive-ids';
-import { isInteractiveRescheduleAtivoPara } from '../whatsapp/config';
+import {
+    interactiveAtivoPara,
+    isInteractiveMyAppointmentsAtivoPara,
+    isInteractiveRescheduleAtivoPara,
+} from '../whatsapp/config';
+import { LEMBRETE_TEXTO_CANCELAR_DIGITANDO } from '../whatsapp/ycloud-lembrete';
 import type { WhatsAppInteractiveMessage } from '../whatsapp/types';
 import { sendWhatsAppInteractive } from '../whatsapp/whatsapp-outbound.service';
 import * as agendamentoService from './agendamento.service';
@@ -496,4 +501,26 @@ export async function processarAcaoMeusHorarios(
             await desmarcar(phone, agendamento);
             return;
     }
+}
+
+/**
+ * Botão Cancelar do lembrete: pergunta antes de desmarcar. Sem os botões
+ * interativos o "Sim, desmarcar" não funcionaria, então orienta a digitar.
+ */
+export async function pedirCancelamentoPeloLembrete(
+    phone: string,
+    agendamentoId: string,
+): Promise<void> {
+    if (
+        !interactiveAtivoPara(phone).ativo ||
+        !isInteractiveMyAppointmentsAtivoPara(phone)
+    ) {
+        await sendWhatsAppText(phone, LEMBRETE_TEXTO_CANCELAR_DIGITANDO);
+        return;
+    }
+    getInteractiveFlowStateStore().clear(phone);
+    await processarAcaoMeusHorarios(phone, {
+        type: 'cancel-ask',
+        appointmentId: agendamentoId,
+    });
 }

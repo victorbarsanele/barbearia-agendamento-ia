@@ -1466,13 +1466,33 @@ describe('processarMensagemRecebida', () => {
             estado: 'HUMANO_ATIVO',
         } as never);
 
-        await processarMensagemRecebida(
-            criarReplyInterativo('cok:ag1:202612121530'),
-        );
+        await processarMensagemRecebida(criarReplyInterativo('can:ag1'));
 
         expect(meusHorariosMocks.processar).not.toHaveBeenCalled();
         expect(sendWhatsAppText).not.toHaveBeenCalled();
     });
+
+    it.each(['ESCALADO', 'HUMANO_ATIVO'] as const)(
+        'answers the cancellation question even in %s',
+        async (estado) => {
+            vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+            vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+            vi.mocked(obterEstadoEscalonamento).mockResolvedValue({
+                estado,
+            } as never);
+
+            await processarMensagemRecebida(
+                criarReplyInterativo('cok:ag1:202612121530'),
+            );
+            await processarMensagemRecebida(criarReplyInterativo('cno:ag1'));
+
+            expect(
+                meusHorariosMocks.processar.mock.calls.map(
+                    ([, action]) => action.type,
+                ),
+            ).toEqual(['cancel-confirm', 'cancel-keep']);
+        },
+    );
 
     it('reuses the established human escalation path for menu:humano', async () => {
         vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');

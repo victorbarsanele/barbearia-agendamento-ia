@@ -23,6 +23,7 @@ import { getWhatsAppAllowlist } from '../whatsapp/allowlist';
 import { numeroEstaIgnorado } from '../services/numero-ignorado-whatsapp.service';
 import { getReativacaoRepository } from '../repositories/reativacao.repository';
 import { processarCliqueLembrete } from '../services/lembrete-agendamento.service';
+import { pedirCancelamentoPeloLembrete } from '../services/interactive-my-appointments.service';
 import { processarCliqueOferta } from '../services/fila-espera-atendimento.service';
 import { runExclusive } from '../utils/phone-queue';
 import {
@@ -267,6 +268,11 @@ export async function receberYCloudWebhook(
 
                 if (acaoDeTemplate.type === 'fila-espera') {
                     await processarCliqueOferta(message.phone!, acaoDeTemplate);
+                } else if (acaoDeTemplate.action === 'cancelar') {
+                    await pedirCancelamentoPeloLembrete(
+                        message.phone!,
+                        acaoDeTemplate.agendamentoId,
+                    );
                 } else {
                     const resposta = await processarCliqueLembrete(
                         message.phone!,

@@ -39,6 +39,7 @@ import {
 import {
     confirmarTroca,
     enviarMeusHorarios,
+    pedirCancelamentoPeloLembrete,
     perguntarTroca,
     processarAcaoMeusHorarios,
     validarTroca,
@@ -402,6 +403,57 @@ describe('troca de horário', () => {
         expect(mocks.enviarTexto).toHaveBeenCalledWith(
             phone,
             expect.stringContaining('Horário alterado:'),
+        );
+    });
+});
+
+describe('pedirCancelamentoPeloLembrete', () => {
+    beforeEach(() => {
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_ALLOWLIST', '');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED', 'true');
+        vi.stubEnv('WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ALLOWLIST', '');
+    });
+
+    it('pergunta antes de desmarcar e abandona a escolha em andamento', async () => {
+        getInteractiveFlowStateStore().set(phone, {
+            serviceId: 'svc1',
+            etapa: 'dia',
+        });
+
+        await pedirCancelamentoPeloLembrete(phone, 'ag1');
+
+        expect(mocks.cancelar).not.toHaveBeenCalled();
+        expect(ultimaInterativa().buttons.map((botao) => botao.id)).toEqual([
+            'cok:ag1:202612121530',
+            'cno:ag1',
+        ]);
+        expect(getInteractiveFlowStateStore().get(phone)).toBeNull();
+    });
+
+    it('agendamento de outro telefone ou inativo: avisa e não oferece desmarcar', async () => {
+        mocks.buscar.mockResolvedValue([]);
+
+        await pedirCancelamentoPeloLembrete(phone, 'ag1');
+
+        expect(ultimaInterativa().body).toContain('não está mais ativo');
+        expect(ultimaInterativa().buttons).toEqual([
+            { id: 'menu:agendar', title: 'Agendar' },
+        ]);
+    });
+
+    it.each([
+        'WHATSAPP_INTERACTIVE_ENABLED',
+        'WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED',
+    ])('sem %s, orienta a digitar', async (flag) => {
+        vi.stubEnv(flag, 'false');
+
+        await pedirCancelamentoPeloLembrete(phone, 'ag1');
+
+        expect(mocks.enviarInterativa).not.toHaveBeenCalled();
+        expect(mocks.enviarTexto).toHaveBeenCalledWith(
+            phone,
+            'Para desmarcar, me escreva: quero desmarcar meu horário.',
         );
     });
 });

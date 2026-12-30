@@ -40,6 +40,8 @@ import {
 } from './src/config/auto-conclusao';
 import { validarFilaEsperaConfig } from './src/config/fila-espera';
 import { iniciarJobFilaEspera } from './src/services/fila-espera.job';
+import { validarLembreteDiarioConfig } from './src/config/lembrete-diario';
+import { iniciarJobLembreteDiario } from './src/services/lembrete-diario.job';
 import { iniciarJobAutoConclusao } from './src/services/auto-conclusao-agendamento.service';
 import { getGoogleCalendarConfig } from './src/google-calendar/config';
 import { GoogleCalendarAdapter } from './src/google-calendar/google-calendar.adapter';
@@ -55,6 +57,7 @@ const app = Fastify({
 let stopPendingBookingReminder: (() => void) | undefined;
 let stopAutoConclusao: (() => void) | undefined;
 let stopFilaEspera: (() => void) | undefined;
+let stopLembreteDiario: (() => void) | undefined;
 let stopGoogleCalendarWorker: (() => Promise<void>) | undefined;
 let stopGoogleCalendarReconciliation: (() => Promise<void>) | undefined;
 
@@ -62,6 +65,7 @@ app.addHook('onClose', async () => {
     stopPendingBookingReminder?.();
     stopAutoConclusao?.();
     stopFilaEspera?.();
+    stopLembreteDiario?.();
     await Promise.all([
         stopGoogleCalendarWorker?.(),
         stopGoogleCalendarReconciliation?.(),
@@ -144,11 +148,13 @@ const start = async (): Promise<void> => {
         validarJobLembretesRascunhoConfig();
         validarGoogleCalendarWorkerConfig();
         validarFilaEsperaConfig();
+        validarLembreteDiarioConfig();
         validateWhatsAppConfiguration();
         await app.listen({ port, host: '0.0.0.0' });
         app.log.info({ nodeVersion: process.version }, 'node.runtime');
         stopPendingBookingReminder = iniciarJobLembretesRascunho();
         stopFilaEspera = iniciarJobFilaEspera();
+        stopLembreteDiario = iniciarJobLembreteDiario();
         if (getAutoConclusaoConfig().enabled) {
             stopAutoConclusao = iniciarJobAutoConclusao();
         }

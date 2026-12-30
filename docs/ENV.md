@@ -157,3 +157,15 @@ Exige `WHATSAPP_PROVIDER=ycloud`, fluxo interativo ativo e o template `oferta_fi
 | `FILA_ESPERA_HORA_FIM` | Não | `21` | Inteiro entre `1` e `24`, maior que o início | Hora em que os envios param. |
 
 Valor inválido interrompe a inicialização.
+
+## Lembrete diário
+
+Todo dia, no horário configurado, envia um lembrete a cada agendamento ativo do dia seguinte. Exige `WHATSAPP_PROVIDER=ycloud` e o template `lembrete_agendamento_v3` aprovado na Meta (`pt_BR`, três parâmetros: serviço, data e horário; respostas rápidas nesta ordem: Confirmar, Remarcar, Cancelar). O lembrete manual do painel usa o mesmo template para os telefones em que o diário está ativo e o `lembrete_agendamento_v2` nos demais. O botão Cancelar usa `WHATSAPP_INTERACTIVE_ENABLED` e `WHATSAPP_INTERACTIVE_MY_APPOINTMENTS_ENABLED`; sem elas, o cliente é orientado a digitar.
+
+| Variável | Obrigatória | Padrão | Formato | Efeito |
+| --- | --- | --- | --- | --- |
+| `LEMBRETE_DIARIO_ENABLED` | Não | `false` | Ativo somente com `true` | Liga o lembrete diário. |
+| `LEMBRETE_DIARIO_ALLOWLIST` | Não | vazia | Telefones separados por vírgula | Restringe por telefone; vazia vale para todos. |
+| `LEMBRETE_DIARIO_HORA` | Não | `21` | Inteiro entre `0` e `23`; valor inválido interrompe a inicialização | Hora do envio, em Brasília. |
+
+Se o servidor reiniciar até uma hora depois do horário, o envio é retomado sem repetir quem já recebeu. Depois disso, os lembretes do dia não são enviados.

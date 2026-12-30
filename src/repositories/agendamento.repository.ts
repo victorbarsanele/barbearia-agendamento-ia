@@ -49,6 +49,19 @@ export type AgendamentoComRelacoes = Omit<
     concluidoPor?: OrigemConclusaoAgendamento | null;
 };
 
+/** Lembrete de um horário anterior à remarcação não vale para o atual. */
+function lembreteDoHorarioAtual<T extends { dataHoraAgendada: Date | null }>(
+    lembrete: T | undefined,
+    dataHoraInicio: Date,
+): Omit<T, 'dataHoraAgendada'> | null {
+    if (!lembrete) return null;
+    const { dataHoraAgendada, ...dados } = lembrete;
+    return !dataHoraAgendada ||
+        dataHoraAgendada.getTime() === dataHoraInicio.getTime()
+        ? dados
+        : null;
+}
+
 interface SalvarAgendamentoData {
     clienteId: string;
     servicoId: string;
@@ -288,6 +301,7 @@ const selectListagemComFiltros = {
             criadoEm: true,
             aceitoEm: true,
             motivoFalha: true,
+            dataHoraAgendada: true,
         },
     },
 } satisfies Prisma.AgendamentoSelect;
@@ -687,6 +701,7 @@ export async function listarTodos(): Promise<AgendamentoComRelacoes[]> {
                         criadoEm: true,
                         aceitoEm: true,
                         motivoFalha: true,
+                        dataHoraAgendada: true,
                     },
                 },
             },
@@ -701,7 +716,10 @@ export async function listarTodos(): Promise<AgendamentoComRelacoes[]> {
         return agendamentos.map(
             ({ pacoteCliente, lembretes, ...agendamento }) => ({
                 ...agendamento,
-                ultimoLembrete: lembretes[0] ?? null,
+                ultimoLembrete: lembreteDoHorarioAtual(
+                    lembretes[0],
+                    agendamento.dataHoraInicio,
+                ),
                 totalServicoNoPacote:
                     pacoteCliente?.servicos.find(
                         (item) => item.servicoId === agendamento.servicoId,
@@ -818,7 +836,10 @@ export async function listarComFiltros(filtros: FiltrosListagemAgendamentos) {
 
     return agendamentos.map(({ pacoteCliente, lembretes, ...agendamento }) => ({
         ...agendamento,
-        ultimoLembrete: lembretes[0] ?? null,
+        ultimoLembrete: lembreteDoHorarioAtual(
+            lembretes[0],
+            agendamento.dataHoraInicio,
+        ),
         totalServicoNoPacote:
             pacoteCliente?.servicos.find(
                 (item) => item.servicoId === agendamento.servicoId,

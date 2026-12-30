@@ -1,4 +1,5 @@
 import { isFilaEsperaEnabled } from '../config/fila-espera';
+import { isLembreteDiarioEnabled } from '../config/lembrete-diario';
 import { normalizarTelefone } from '../utils/telefone';
 import { validateWhatsAppAllowlist } from './allowlist';
 import { canonicalizeYCloudPhone } from './ycloud-inbound.adapter';
@@ -104,6 +105,21 @@ export function isFilaEsperaAtivaPara(telefone: string): boolean {
             telefone,
         ) &&
         interactiveAtivoPara(telefone).ativo
+    );
+}
+
+/**
+ * Lembrete diário. Desligado por padrão; ativo, também faz o lembrete manual do
+ * painel usar o template com o botão Cancelar, que depende de aprovação da Meta.
+ */
+export function isLembreteDiarioAtivoPara(telefone: string): boolean {
+    return (
+        isLembreteDiarioEnabled() &&
+        getWhatsAppProvider() === 'ycloud' &&
+        telefoneNaAllowlistDaFlag(
+            process.env.LEMBRETE_DIARIO_ALLOWLIST,
+            telefone,
+        )
     );
 }
 

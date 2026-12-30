@@ -128,6 +128,52 @@ describe('PrismaLembreteAgendamentoRepository integração', () => {
         ).toMatchObject({ ok: false, motivo: 'LEMBRETE_JA_ENVIADO' });
     });
 
+    it('permite novo lembrete quando o agendamento muda de horário', async () => {
+        const primeira = await repository.reservar(agendamentoId!, new Date());
+        expect(primeira.ok).toBe(true);
+        if (!primeira.ok) return;
+        await repository.marcarAceito(
+            primeira.envioId,
+            `ycloud-${randomUUID()}`,
+            new Date(),
+        );
+
+        const novoInicio = new Date(FUTURO.getTime() + 24 * 60 * 60_000);
+        await prisma.agendamento.update({
+            where: { id: agendamentoId! },
+            data: {
+                dataHoraInicio: novoInicio,
+                dataHoraFim: new Date(novoInicio.getTime() + 30 * 60_000),
+            },
+        });
+
+        expect(
+            await repository.reservar(agendamentoId!, new Date()),
+        ).toMatchObject({ ok: true });
+        expect(
+            await repository.reservar(agendamentoId!, new Date()),
+        ).toMatchObject({ ok: false, motivo: 'LEMBRETE_PENDENTE' });
+    });
+
+    it('lista só ativos dentro do intervalo do lembrete diário', async () => {
+        const listar = async (inicio: Date, fim: Date) =>
+            (await repository.listarParaLembreteDiario(inicio, fim)).map(
+                (item) => item.id,
+            );
+        const depois = new Date(FUTURO.getTime() + 60_000);
+
+        expect(await listar(FUTURO, depois)).toContain(agendamentoId);
+        expect(
+            await listar(new Date(FUTURO.getTime() - 60_000), FUTURO),
+        ).not.toContain(agendamentoId);
+
+        await prisma.agendamento.update({
+            where: { id: agendamentoId! },
+            data: { status: StatusAgendamento.CANCELADO },
+        });
+        expect(await listar(FUTURO, depois)).not.toContain(agendamentoId);
+    });
+
     it('consome contexto de remarcação uma vez entre cinco chamadas concorrentes', async () => {
         const agora = new Date();
         const registrado = await repository.registrarContextoRemarcacao(

@@ -2058,9 +2058,15 @@ async function processarMensagemRecebidaInterno(
         }
 
         const estado = await obterEstadoEscalonamento(phone);
+        // Quem respondeu à pergunta de cancelamento não pode ficar sem retorno
+        // achando que desmarcou: essa resposta vale mesmo com humano na conversa.
+        const respondeCancelamento =
+            interactiveAction?.type === 'cancel-confirm' ||
+            interactiveAction?.type === 'cancel-keep';
         if (
-            estado?.estado === EstadoEscalonamento.ESCALADO ||
-            estado?.estado === EstadoEscalonamento.HUMANO_ATIVO
+            !respondeCancelamento &&
+            (estado?.estado === EstadoEscalonamento.ESCALADO ||
+                estado?.estado === EstadoEscalonamento.HUMANO_ATIVO)
         ) {
             console.debug(
                 `[WEBHOOK] Mensagem ignorada durante escalonamento | numero: ${mascararTelefone(phone)}`,

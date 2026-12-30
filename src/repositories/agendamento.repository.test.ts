@@ -1651,6 +1651,35 @@ describe('agendamento.repository.listarComFiltros', () => {
         });
         expect(resultado[0]).not.toHaveProperty('pacoteCliente');
     });
+
+    it('só mostra o lembrete enviado para o horário atual', async () => {
+        const lembrete = {
+            status: 'ACEITO',
+            criadoEm: dataDe,
+            aceitoEm: dataDe,
+            motivoFalha: null,
+        };
+        const linha = (id: string, dataHoraAgendada: Date | null) => ({
+            id,
+            servicoId: 'servico-1',
+            dataHoraInicio: dataDe,
+            pacoteCliente: null,
+            lembretes: [{ ...lembrete, dataHoraAgendada }],
+        });
+        vi.mocked(prisma.agendamento.findMany).mockResolvedValue([
+            linha('mesmo-horario', new Date(dataDe)),
+            linha('remarcado', dataAte),
+            linha('registro-antigo', null),
+        ] as never);
+
+        const resultado = await listarComFiltros({ de: dataDe, ate: dataAte });
+
+        expect(resultado.map((item) => item.ultimoLembrete)).toEqual([
+            lembrete,
+            null,
+            lembrete,
+        ]);
+    });
 });
 
 describe('agendamento.repository.listarParaConclusaoAutomatica', () => {
